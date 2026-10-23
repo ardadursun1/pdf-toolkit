@@ -1,0 +1,43 @@
+"""Exception hierarchy shared by all core modules.
+
+Messages are technical (English). The UI maps exception types to
+localized, user-facing texts via the ``strings`` module.
+"""
+
+from pathlib import Path
+
+
+class PdfToolkitError(Exception):
+    """Base class for all expected, user-reportable core errors."""
+
+    def __init__(self, path: Path, message: str) -> None:
+        super().__init__(f"{message}: {path}")
+        self.path = path
+
+
+class PdfNotFoundError(PdfToolkitError):
+    """The given path does not exist or is not a regular file."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "File not found or not a regular file")
+
+
+class PdfAccessError(PdfToolkitError):
+    """The file exists but cannot be read (permissions, locks, I/O errors)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "File cannot be read")
+
+
+class EncryptedPdfError(PdfToolkitError):
+    """The PDF is password protected and cannot be opened without a password."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "PDF is password protected")
+
+
+class CorruptedPdfError(PdfToolkitError):
+    """The file is not a valid PDF or is too damaged to be repaired."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "File is not a valid PDF or is corrupted")
