@@ -7,11 +7,12 @@ The generated files are committed so tests do not depend on this script.
 from pathlib import Path
 
 import pikepdf
+from PIL import Image, ImageDraw
 
 FIXTURES_DIR = Path(__file__).resolve().parent
 TEXT_PAGE_COUNT = 3
 ENCRYPTED_USER_PASSWORD = "secret"  # test-only dummy password, not a real secret
-A4_MEDIABOX = [0, 0, 595, 842]
+A4_MEDIABOX = [0, 0, 595, 842]  # 8.26 x 11.69 inches
 
 
 def _make_text_pdf(page_count: int) -> pikepdf.Pdf:
@@ -37,6 +38,101 @@ def _make_text_pdf(page_count: int) -> pikepdf.Pdf:
     return pdf
 
 
+def _make_sample_rgb_image(width: int, height: int, seed: int = 0) -> Image.Image:
+    """Create a rich, compressible gradient + pattern RGB image."""
+    img = Image.new("RGB", (width, height))
+    draw = ImageDraw.Draw(img)
+    step = 8
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            r = (x * 255 // width + seed * 37) % 256
+            g = (y * 255 // height + seed * 73) % 256
+            b = ((x + y) * 255 // (width + height) + seed * 19) % 256
+            draw.rectangle([x, y, x + step - 1, y + step - 1], fill=(r, g, b))
+    return img
+
+
+def _make_image_stream(pdf: pikepdf.Pdf, img: Image.Image) -> pikepdf.Stream:
+    """Embed a Pillow RGB or L image as a FlateDecode image XObject."""
+    raw = img.tobytes()
+    cs = pikepdf.Name.DeviceRGB if img.mode == "RGB" else pikepdf.Name.DeviceGray
+    stream = pdf.make_stream(raw)
+    stream.Type = pikepdf.Name.XObject
+    stream.Subtype = pikepdf.Name.Image
+    stream.Width = img.width
+    stream.Height = img.height
+    stream.ColorSpace = cs
+    stream.BitsPerComponent = 8
+    return stream
+
+
+def _add_image_page(
+    pdf: pikepdf.Pdf, image_stream: pikepdf.Stream, label: str = "Image Page"
+) -> None:
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica,
+        )
+    )
+    content = (
+        f"BT /F1 18 Tf 72 800 Td ({label}) Tj ET\nq 450 0 0 600 72 150 cm /Im0 Do Q"
+    ).encode()
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=A4_MEDIABOX,
+            Resources=pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=font),
+                XObject=pikepdf.Dictionary(Im0=image_stream),
+            ),
+            Contents=pdf.make_stream(content),
+        )
+    )
+    pdf.pages.append(page)
+
+
+def _save_large_rgb_pdf() -> None:
+    # 2100 x 2970 px on A4 (~254 DPI > 200 DPI LOW preset)
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(2100, 2970, seed=1)
+    stream = _make_image_stream(pdf, img)
+    _add_image_page(pdf, stream, "Large RGB Image Page")
+    pdf.save(FIXTURES_DIR / "image_large_rgb.pdf", deterministic_id=True)
+
+
+def _save_alpha_pdf() -> None:
+    # Image with an SMask (transparency) — must be skipped by compressor
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(1800, 2500, seed=2)
+    mask_img = Image.new("L", (1800, 2500), color=180)
+    stream = _make_image_stream(pdf, img)
+    smask = _make_image_stream(pdf, mask_img)
+    stream.SMask = smask
+    _add_image_page(pdf, stream, "Alpha Image Page")
+    pdf.save(FIXTURES_DIR / "image_alpha.pdf", deterministic_id=True)
+
+
+def _save_multipage_images_pdf() -> None:
+    pdf = pikepdf.new()
+    for i in range(1, 4):
+        img = _make_sample_rgb_image(2000, 2800, seed=i * 10)
+        stream = _make_image_stream(pdf, img)
+        _add_image_page(pdf, stream, f"Multipage Image {i}")
+    pdf.save(FIXTURES_DIR / "image_multipage.pdf", deterministic_id=True)
+
+
+def _save_shared_image_pdf() -> None:
+    # Same image XObject referenced on two pages
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(2100, 2970, seed=5)
+    shared_stream = _make_image_stream(pdf, img)
+    _add_image_page(pdf, shared_stream, "Shared Image Page 1")
+    _add_image_page(pdf, shared_stream, "Shared Image Page 2")
+    pdf.save(FIXTURES_DIR / "image_shared_2_pages.pdf", deterministic_id=True)
+
+
 def main() -> None:
     """Write all fixtures into the fixtures directory (deterministic output)."""
     with _make_text_pdf(TEXT_PAGE_COUNT) as pdf:
@@ -49,6 +145,11 @@ def main() -> None:
         )
 
     (FIXTURES_DIR / "corrupted.pdf").write_bytes(b"%PDF-1.7\nthis is not a real pdf body\n%%EOF\n")
+
+    _save_large_rgb_pdf()
+    _save_alpha_pdf()
+    _save_multipage_images_pdf()
+    _save_shared_image_pdf()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,59 @@
+from pathlib import Path
+
+import pytest
+
+from pdftoolkit.core.paths import default_output_path, next_available_path, reserve_output_path
+
+
+def test_default_output_path_adds_tag(tmp_path: Path) -> None:
+    assert default_output_path(tmp_path / "report.pdf", "compressed") == (
+        tmp_path / "report_compressed.pdf"
+    )
+
+
+def test_default_output_path_normalizes_suffix_and_keeps_unicode(tmp_path: Path) -> None:
+    assert default_output_path(tmp_path / "Özet Belge.PDF", "compressed") == (
+        tmp_path / "Özet Belge_compressed.pdf"
+    )
+
+
+def test_next_available_returns_desired_when_free(tmp_path: Path) -> None:
+    desired = tmp_path / "a_compressed.pdf"
+
+    assert next_available_path(desired) == desired
+    assert not desired.exists()
+
+
+def test_next_available_numbers_when_taken(tmp_path: Path) -> None:
+    desired = tmp_path / "a_compressed.pdf"
+    desired.touch()
+    (tmp_path / "a_compressed (1).pdf").touch()
+
+    assert next_available_path(desired) == tmp_path / "a_compressed (2).pdf"
+
+
+def test_reserve_creates_placeholder_and_never_reuses(tmp_path: Path) -> None:
+    desired = tmp_path / "a_compressed.pdf"
+
+    first = reserve_output_path(desired)
+    second = reserve_output_path(desired)
+
+    assert first == desired
+    assert second == tmp_path / "a_compressed (1).pdf"
+    assert first.is_file() and first.stat().st_size == 0
+    assert second.is_file()
+
+
+def test_reserve_does_not_touch_existing_file(tmp_path: Path) -> None:
+    desired = tmp_path / "a_compressed.pdf"
+    desired.write_bytes(b"existing")
+
+    reserved = reserve_output_path(desired)
+
+    assert reserved != desired
+    assert desired.read_bytes() == b"existing"
+
+
+def test_reserve_in_missing_directory_raises_oserror(tmp_path: Path) -> None:
+    with pytest.raises(OSError):
+        reserve_output_path(tmp_path / "missing" / "a.pdf")

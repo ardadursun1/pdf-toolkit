@@ -41,3 +41,17 @@ class CorruptedPdfError(PdfToolkitError):
 
     def __init__(self, path: Path) -> None:
         super().__init__(path, "File is not a valid PDF or is corrupted")
+
+
+class PdfWriteError(PdfToolkitError):
+    """The output file cannot be written (permissions, disk full, missing folder)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "Output file cannot be written")
+
+
+class CancelledError(PdfToolkitError):
+    """The operation was cancelled by the user; no output was produced."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "Operation cancelled")

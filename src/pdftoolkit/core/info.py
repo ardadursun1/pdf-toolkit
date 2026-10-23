@@ -5,12 +5,8 @@ from pathlib import Path
 
 import pikepdf
 
-from pdftoolkit.core.errors import (
-    CorruptedPdfError,
-    EncryptedPdfError,
-    PdfAccessError,
-    PdfNotFoundError,
-)
+from pdftoolkit.core.errors import CorruptedPdfError, PdfAccessError
+from pdftoolkit.core.reader import open_pdf
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,19 +36,13 @@ def get_pdf_info(path: Path | str) -> PdfInfo:
         CorruptedPdfError: The file is not a valid PDF or cannot be repaired.
     """
     pdf_path = Path(path)
-    if not pdf_path.is_file():
-        raise PdfNotFoundError(pdf_path)
-
+    with open_pdf(pdf_path) as pdf:
+        try:
+            page_count = len(pdf.pages)
+        except pikepdf.PdfError as exc:
+            raise CorruptedPdfError(pdf_path) from exc
     try:
         file_size = pdf_path.stat().st_size
-        with pikepdf.open(pdf_path) as pdf:
-            page_count = len(pdf.pages)
-    except pikepdf.PasswordError as exc:
-        raise EncryptedPdfError(pdf_path) from exc
-    except pikepdf.PdfError as exc:
-        raise CorruptedPdfError(pdf_path) from exc
-    except FileNotFoundError as exc:
-        raise PdfNotFoundError(pdf_path) from exc
     except OSError as exc:
         raise PdfAccessError(pdf_path) from exc
 

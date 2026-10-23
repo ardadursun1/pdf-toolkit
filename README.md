@@ -2,14 +2,16 @@
 
 A free, open-source desktop PDF toolkit for Windows and macOS.
 
-**Status:** early development — currently only the application skeleton exists.
+## Features
 
-Planned features:
-
-- **Compress** PDFs by downsampling and re-encoding images (main feature)
-- Merge, split, delete, reorder and rotate pages
+- **Compress PDFs** (`pdftoolkit.core.compress`): Downsamples and re-encodes raster images (DeviceRGB / DeviceGray) using three presets (`LOW`: 200 DPI / Q85, `MEDIUM`: 150 DPI / Q75, `HIGH`: 100 DPI / Q60) while preserving text, vectors, and transparency.
+- **Planned**: Merge, split, delete, reorder and rotate pages; full desktop UI.
 
 Built with Python, PySide6 (Qt), pikepdf, Pillow and pypdfium2. No AGPL dependencies.
+
+## Known Limitations
+
+- **DPI estimation (v1)**: Effective image DPI is estimated as *image pixel dimensions divided by page size* (assuming the image covers the full page) without parsing content-stream transformation matrices (CTM). Images drawn smaller than a full page have a higher actual DPI than estimated and may be downsampled less aggressively than possible. This is conservative and never degrades an image below the target DPI.
 
 ## Development
 
