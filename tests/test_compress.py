@@ -232,3 +232,31 @@ def test_error_handling_on_invalid_inputs(fixtures_dir: Path, tmp_path: Path) ->
             fixtures_dir / "image_large_rgb.pdf",
             output=tmp_path / "nonexistent_dir" / "out.pdf",
         )
+
+
+def test_source_equals_output_does_not_overwrite_original(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    src = tmp_path / "same_name.pdf"
+    shutil.copy2(fixtures_dir / "image_large_rgb.pdf", src)
+    before_hash = hashlib.sha256(src.read_bytes()).hexdigest()
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=src)
+
+    assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
+    assert result.output_path == tmp_path / "same_name (1).pdf"
+    assert result.output_path is not None and result.output_path.is_file()
+
+
+def test_turkish_characters_and_spaces_in_path(fixtures_dir: Path, tmp_path: Path) -> None:
+    nested = tmp_path / "Türkçe Klasör şğıüöç ŞĞİÜÖÇ"
+    nested.mkdir()
+    src = nested / "örnek döküman şğı 2026.pdf"
+    shutil.copy2(fixtures_dir / "image_large_rgb.pdf", src)
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM)
+
+    assert not result.already_optimized
+    assert result.output_path == nested / "örnek döküman şğı 2026_compressed.pdf"
+    assert result.output_path is not None and result.output_path.is_file()
+    assert get_pdf_info(result.output_path).page_count == 1
