@@ -15,6 +15,7 @@ import io
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -52,6 +53,8 @@ UNSUPPORTED_FILTERS = frozenset({"/JBIG2Decode", "/CCITTFaxDecode", "/JPXDecode"
 TRANSPARENCY_KEYS = ("/SMask", "/Mask", "/SMaskInData")
 # Pillow's default decompression-bomb threshold; guards memory against hostile PDFs.
 MAX_IMAGE_PIXELS = 89_478_485
+# 5 attempts total (4 sleeps: 50ms, 100ms, 200ms, 400ms) for transient Windows file locks.
+PERMISSION_RETRY_DELAYS_SEC = (0.05, 0.1, 0.2, 0.4)
 
 
 class CompressionPreset(Enum):
@@ -146,6 +149,19 @@ class _Counters:
                 self.unchanged_reasons[reason] = self.unchanged_reasons.get(reason, 0) + 1
 
 
+def _resolve_desired_output(source_path: Path, output: Path | str | None) -> Path:
+    """Return desired output path, or ``<stem>_compressed.pdf`` when ``src == output``."""
+    if output is None:
+        return default_output_path(source_path, OUTPUT_TAG)
+    candidate = Path(output)
+    try:
+        if candidate.resolve() == source_path.resolve():
+            return default_output_path(source_path, OUTPUT_TAG)
+    except OSError:
+        pass
+    return candidate
+
+
 def compress_pdf(
     source: Path | str,
     preset: CompressionPreset = CompressionPreset.MEDIUM,
@@ -185,9 +201,7 @@ def compress_pdf(
         CancelledError: ``is_cancelled`` returned ``True``; no output was produced.
     """
     source_path = Path(source)
-    desired_output = (
-        Path(output) if output is not None else default_output_path(source_path, OUTPUT_TAG)
-    )
+    desired_output = _resolve_desired_output(source_path, output)
 
     def report(done: int, total: int) -> None:
         if progress is not None:
@@ -201,21 +215,28 @@ def compress_pdf(
     try:
         with open_pdf(source_path) as pdf:
             original_size = _file_size(source_path)
+            check_cancelled()
+            # Create and verify writable temp file BEFORE processing any images.
+            temp_path = _create_temp_file(desired_output)
             try:
                 targets = _collect_images(pdf)
                 total_steps = len(targets) + 1  # +1 for saving
                 report(0, total_steps)
 
                 counters = _Counters()
+                target: _ImageTarget | None = None
                 for done, target in enumerate(targets, start=1):
                     check_cancelled()
                     outcome, reason = _process_image(target, preset)
                     counters.add(outcome, reason)
                     report(done, total_steps)
 
+                # Release local pikepdf Stream/Object references before closing the PDF.
+                target = None
+                del targets
+
                 check_cancelled()
                 pdf.remove_unreferenced_resources()
-                temp_path = _create_temp_file(desired_output)
                 _save(pdf, temp_path, desired_output)
             except pikepdf.PdfError as exc:
                 raise CorruptedPdfError(source_path) from exc
@@ -424,6 +445,17 @@ def _replace_image_data(
 # --- file handling ------------------------------------------------------------------
 
 
+def _retry_on_permission_error(action: Callable[[], None]) -> None:
+    """Run ``action()``, retrying up to 5 times total on ``PermissionError`` only."""
+    for delay in PERMISSION_RETRY_DELAYS_SEC:
+        try:
+            action()
+            return
+        except PermissionError:
+            time.sleep(delay)
+    action()
+
+
 def _file_size(path: Path, report_as: Path | None = None) -> int:
     try:
         return path.stat().st_size
@@ -456,6 +488,14 @@ def _save(pdf: pikepdf.Pdf, temp_path: Path, desired_output: Path) -> None:
         raise PdfWriteError(desired_output) from exc
 
 
+def _replace_file(src: Path, dst: Path) -> None:
+    src.replace(dst)
+
+
+def _unlink_file(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
 def _move_into_place(temp_path: Path, desired_output: Path) -> Path:
     """Move the temp file to a reserved, never-overwriting output path."""
     try:
@@ -463,7 +503,7 @@ def _move_into_place(temp_path: Path, desired_output: Path) -> Path:
     except OSError as exc:
         raise PdfWriteError(desired_output) from exc
     try:
-        temp_path.replace(final_path)
+        _retry_on_permission_error(lambda: _replace_file(temp_path, final_path))
     except OSError as exc:
         _remove_file(final_path)  # our own empty placeholder
         raise PdfWriteError(final_path) from exc
@@ -472,6 +512,6 @@ def _move_into_place(temp_path: Path, desired_output: Path) -> Path:
 
 def _remove_file(path: Path) -> None:
     try:
-        path.unlink(missing_ok=True)
+        _retry_on_permission_error(lambda: _unlink_file(path))
     except OSError as exc:
         logger.warning("Could not remove temporary file %s: %s", path, exc)

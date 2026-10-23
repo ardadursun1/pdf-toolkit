@@ -245,7 +245,7 @@ def test_source_equals_output_does_not_overwrite_original(
     result = compress_pdf(src, preset=CompressionPreset.HIGH, output=src)
 
     assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
-    assert result.output_path == tmp_path / "same_name (1).pdf"
+    assert result.output_path == tmp_path / "same_name_compressed.pdf"
     assert result.output_path is not None and result.output_path.is_file()
 
 
@@ -583,3 +583,152 @@ def test_unplaced_image_skipped_with_placement_unknown(tmp_path: Path) -> None:
     assert result.images_processed == 0
     assert result.images_skipped == 1
     assert result.skip_reasons == {"placement_unknown": 1}
+
+
+def test_permission_error_retries_twice_then_succeeds(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdftoolkit.core.compress as compress_mod
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(compress_mod.time, "sleep", lambda s: sleeps.append(s))
+
+    orig_replace = compress_mod._replace_file
+    replace_attempts = 0
+
+    def flaky_replace(src: Path, dst: Path) -> None:
+        nonlocal replace_attempts
+        replace_attempts += 1
+        if replace_attempts <= 2:
+            raise PermissionError("transient lock")
+        orig_replace(src, dst)
+
+    orig_unlink = compress_mod._unlink_file
+    unlink_attempts = 0
+
+    def flaky_unlink(path: Path) -> None:
+        nonlocal unlink_attempts
+        unlink_attempts += 1
+        if unlink_attempts <= 2:
+            raise PermissionError("transient unlink lock")
+        orig_unlink(path)
+
+    monkeypatch.setattr(compress_mod, "_replace_file", flaky_replace)
+    monkeypatch.setattr(compress_mod, "_unlink_file", flaky_unlink)
+
+    out = tmp_path / "retry_ok.pdf"
+    result = compress_pdf(
+        fixtures_dir / "image_large_rgb.pdf", preset=CompressionPreset.HIGH, output=out
+    )
+
+    assert replace_attempts == 3
+    assert sleeps[:2] == [0.05, 0.1]
+    assert result.output_path == out
+    assert out.is_file()
+    assert [p for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []
+
+    # Also verify _remove_file retries twice then succeeds on cleanup
+    dummy_tmp = tmp_path / "cleanup.tmp"
+    dummy_tmp.write_bytes(b"temp")
+    compress_mod._remove_file(dummy_tmp)
+    assert unlink_attempts == 3
+    assert not dummy_tmp.exists()
+
+
+def test_permission_error_exhausts_retries_raises_write_error_and_cleans_tmp(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdftoolkit.core.compress as compress_mod
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(compress_mod.time, "sleep", lambda s: sleeps.append(s))
+
+    replace_attempts = 0
+
+    def always_locked_replace(src: Path, dst: Path) -> None:
+        nonlocal replace_attempts
+        replace_attempts += 1
+        raise PermissionError("permanently locked")
+
+    monkeypatch.setattr(compress_mod, "_replace_file", always_locked_replace)
+
+    out = tmp_path / "never_written.pdf"
+    with pytest.raises(PdfWriteError):
+        compress_pdf(
+            fixtures_dir / "image_large_rgb.pdf", preset=CompressionPreset.HIGH, output=out
+        )
+
+    assert replace_attempts == 5
+    assert sleeps == [0.05, 0.1, 0.2, 0.4]
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unwritable_output_dir_fails_before_processing_any_image(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdftoolkit.core.compress as compress_mod
+
+    process_calls = 0
+    orig_process = compress_mod._process_image
+
+    def spy_process(*args: object, **kwargs: object) -> object:
+        nonlocal process_calls
+        process_calls += 1
+        return orig_process(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(compress_mod, "_process_image", spy_process)
+
+    with pytest.raises(PdfWriteError):
+        compress_pdf(
+            fixtures_dir / "image_multipage.pdf",
+            preset=CompressionPreset.MEDIUM,
+            output=tmp_path / "missing_folder" / "out.pdf",
+        )
+
+    assert process_calls == 0
+
+
+def test_keyboard_interrupt_cleans_up_temp_file(fixtures_dir: Path, tmp_path: Path) -> None:
+    out = tmp_path / "interrupted.pdf"
+    calls = 0
+
+    def raise_kb_interrupt() -> bool:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise KeyboardInterrupt
+        return False
+
+    with pytest.raises(KeyboardInterrupt):
+        compress_pdf(
+            fixtures_dir / "image_multipage.pdf",
+            preset=CompressionPreset.MEDIUM,
+            output=out,
+            is_cancelled=raise_kb_interrupt,
+        )
+
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unexpected_error_during_processing_cleans_up_temp_file(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdftoolkit.core.compress as compress_mod
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise pikepdf.PdfError("simulated mid-stream corruption")
+
+    monkeypatch.setattr(compress_mod, "_process_image", boom)
+
+    out = tmp_path / "failed.pdf"
+    with pytest.raises(CorruptedPdfError):
+        compress_pdf(
+            fixtures_dir / "image_large_rgb.pdf",
+            preset=CompressionPreset.MEDIUM,
+            output=out,
+        )
+
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []
