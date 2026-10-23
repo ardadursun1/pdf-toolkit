@@ -4,14 +4,15 @@ A free, open-source desktop PDF toolkit for Windows and macOS.
 
 ## Features
 
-- **Compress PDFs** (`pdftoolkit.core.compress`): Downsamples and re-encodes raster images (DeviceRGB / DeviceGray) using three presets (`LOW`: 200 DPI / Q85, `MEDIUM`: 150 DPI / Q75, `HIGH`: 100 DPI / Q60) while preserving text, vectors, and transparency.
+- **Compress PDFs** (`pdftoolkit.core.compress`): Downsamples and re-encodes raster images (DeviceRGB / DeviceGray) using three presets (`LOW`: 200 DPI / Q85, `MEDIUM`: 150 DPI / Q75, `HIGH`: 100 DPI / Q60) based on actual on-page CTM placement dimensions while preserving text, vectors, and transparency.
 - **Planned**: Merge, split, delete, reorder and rotate pages; full desktop UI.
 
 Built with Python, PySide6 (Qt), pikepdf, Pillow and pypdfium2. No AGPL dependencies.
 
 ## Known Limitations
 
-- **DPI estimation (v1)**: Effective image DPI is estimated as *image pixel dimensions divided by page size* (assuming the image covers the full page) without parsing content-stream transformation matrices (CTM). Images drawn smaller than a full page have a higher actual DPI than estimated and may be downsampled less aggressively than possible. This is conservative and never degrades an image below the target DPI.
+- **Unplaced / dynamic images (`placement_unknown`)**: Effective image DPI is computed from content-stream transformation matrices (`cm` / `Do` in page and nested Form XObject streams). Images whose placement cannot be determined from static page/form content streams (e.g., images referenced only inside annotations, patterns, or unreferenced resource dictionaries) are not guessed and are skipped with `placement_unknown`.
+- **Transparency and special image encodings**: Images with transparency or masks (`SMask`, `Mask`, `SMaskInData`, `ImageMask`), 1-bit monochrome images, `JBIG2Decode`/`CCITTFaxDecode`/`JPXDecode` streams, and non-RGB/Gray color spaces (`CMYK`, `Indexed`, etc.) are left untouched to prevent visual artifacts.
 
 ## Development
 

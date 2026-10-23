@@ -2,16 +2,15 @@ import math
 from pathlib import Path
 
 import pytest
-from scripts.inspect_images import (
+from scripts.inspect_images import inspect_pdf_images
+from scripts.inspect_images import main as inspect_main
+from scripts.try_compress import main as try_compress_main
+
+from pdftoolkit.core.placement import (
     ctm_actual_dpi,
     ctm_placed_size_points,
-    inspect_pdf_images,
     multiply_ctm,
 )
-from scripts.inspect_images import (
-    main as inspect_main,
-)
-from scripts.try_compress import main as try_compress_main
 
 
 def test_rotated_and_skewed_ctm_math() -> None:
@@ -60,9 +59,8 @@ def test_inspect_rotated_ctm_fixture(fixtures_dir: Path) -> None:
     # Actual DPI: 600 / (150 / 72) = 288, 300 / (100 / 72) = 216
     assert row.actual_dpi_x == pytest.approx(288.0)
     assert row.actual_dpi_y == pytest.approx(216.0)
-    # Estimated DPI uses full A4 page size (595x842 pt), which is much smaller (~36 DPI)
-    assert row.estimated_dpi is not None
-    assert row.estimated_dpi < 50.0
+    # Ref DPI is the minimum across placements and axes: min(288, 216) = 216
+    assert row.ref_dpi == pytest.approx(216.0)
 
 
 def test_inspect_images_cli_output(fixtures_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -70,18 +68,22 @@ def test_inspect_images_cli_output(fixtures_dir: Path, capsys: pytest.CaptureFix
     captured = capsys.readouterr().out
 
     assert exit_code == 0
+    assert "Ref DPI" in captured
+    assert "Est. DPI" not in captured
     assert "90°" in captured
     assert "600x300" in captured
+    assert "216.0" in captured
     assert "150.0 x 100.0" in captured
     assert "288.0 x 216.0" in captured
 
 
-def test_try_compress_cli_prints_reason_dicts(
+def test_try_compress_cli_prints_reason_dicts_and_verify(
     fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    exit_code = try_compress_main([str(fixtures_dir / "image_alpha.pdf")])
+    exit_code = try_compress_main(["--verify", str(fixtures_dir / "image_alpha.pdf")])
     captured = capsys.readouterr().out
 
     assert exit_code == 0
+    assert "Diff (p1)" in captured
     assert "skip_reasons={'smask': 1}" in captured
     assert "unchanged_reasons=" in captured

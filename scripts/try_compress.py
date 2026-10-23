@@ -1,7 +1,7 @@
 """Developer CLI tool to benchmark PDF compression across all three presets.
 
 Usage:
-    python scripts/try_compress.py path/to/file.pdf
+    python scripts/try_compress.py [--verify] path/to/file.pdf
 """
 
 import argparse
@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 
 import pikepdf
+import pypdfium2 as pdfium
+from PIL import Image, ImageChops
 
 from pdftoolkit.core import (
     CompressionPreset,
@@ -31,9 +33,38 @@ def _format_bytes(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.2f} MB"
 
 
+def render_page_pil(pdf_path: Path, page_index: int = 0, scale: float = 1.0) -> Image.Image:
+    """Render ``page_index`` of ``pdf_path`` at ``scale`` (1.0 = 72 DPI) as an RGB PIL image."""
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        page = doc[page_index]
+        return page.render(scale=scale).to_pil().convert("RGB")
+    finally:
+        doc.close()
+
+
+def mean_absolute_pixel_diff(img_a: Image.Image, img_b: Image.Image) -> float:
+    """Compute mean absolute difference across all RGB channels (0..255 scale)."""
+    if img_a.size != img_b.size:
+        img_b = img_b.resize(img_a.size, Image.Resampling.BILINEAR)
+    diff = ImageChops.difference(img_a, img_b)
+    hist = diff.histogram()
+    # histogram has 256 bins per channel (768 total for RGB)
+    total_samples = img_a.width * img_a.height * 3
+    if total_samples == 0:
+        return 0.0
+    weighted_sum = sum((idx % 256) * count for idx, count in enumerate(hist))
+    return weighted_sum / total_samples
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run LOW, MEDIUM, and HIGH compression presets on a PDF file."
+    )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Render page 1 of original and compressed PDFs at 72 DPI and report mean pixel diff.",
     )
     parser.add_argument("pdf", type=Path, help="Path to input PDF file")
     args = parser.parse_args(argv)
@@ -47,7 +78,11 @@ def main(argv: list[str] | None = None) -> int:
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    headers = (
+    orig_page1_img: Image.Image | None = None
+    if args.verify and orig_info.page_count > 0:
+        orig_page1_img = render_page_pil(source_path, page_index=0, scale=1.0)
+
+    base_headers = [
         "Preset",
         "Original",
         "Compressed",
@@ -56,7 +91,11 @@ def main(argv: list[str] | None = None) -> int:
         "Time (s)",
         "AlreadyOpt",
         "Output",
-    )
+    ]
+    if args.verify:
+        base_headers.append("Diff (p1)")
+    headers = tuple(base_headers)
+
     rows: list[tuple[str, ...]] = []
     results_by_preset: list[tuple[CompressionPreset, CompressionResult]] = []
     warnings: list[str] = []
@@ -68,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         elapsed = time.perf_counter() - t0
         results_by_preset.append((preset, result))
 
+        diff_str = "-"
         if result.output_path is not None:
             with pikepdf.open(result.output_path) as out_pdf:
                 out_pages = len(out_pdf.pages)
@@ -77,21 +117,28 @@ def main(argv: list[str] | None = None) -> int:
                     f"Original={orig_info.page_count}, Output={out_pages}"
                 )
             out_label = result.output_path.name
+            if orig_page1_img is not None:
+                out_page1_img = render_page_pil(result.output_path, page_index=0, scale=1.0)
+                mad = mean_absolute_pixel_diff(orig_page1_img, out_page1_img)
+                diff_str = f"{mad:.2f}"
         else:
             out_label = "-"
+            if orig_page1_img is not None:
+                diff_str = "0.00"
 
-        rows.append(
-            (
-                f"{preset.name} ({preset.target_dpi}dpi/Q{preset.jpeg_quality})",
-                f"{_format_bytes(result.original_size)} ({result.original_size:,} B)",
-                f"{_format_bytes(result.compressed_size)} ({result.compressed_size:,} B)",
-                f"{result.savings_percent:.1f}%",
-                f"{result.images_processed}/{result.images_skipped}/{result.images_unchanged}",
-                f"{elapsed:.3f}s",
-                str(result.already_optimized),
-                out_label,
-            )
-        )
+        row_cells = [
+            f"{preset.name} ({preset.target_dpi}dpi/Q{preset.jpeg_quality})",
+            f"{_format_bytes(result.original_size)} ({result.original_size:,} B)",
+            f"{_format_bytes(result.compressed_size)} ({result.compressed_size:,} B)",
+            f"{result.savings_percent:.1f}%",
+            f"{result.images_processed}/{result.images_skipped}/{result.images_unchanged}",
+            f"{elapsed:.3f}s",
+            str(result.already_optimized),
+            out_label,
+        ]
+        if args.verify:
+            row_cells.append(diff_str)
+        rows.append(tuple(row_cells))
 
     col_widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
     fmt = " | ".join(f"{{:<{w}}}" for w in col_widths)

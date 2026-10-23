@@ -4,13 +4,11 @@ Only image XObjects are touched; text and vector content streams are copied
 unchanged. Structural optimization (unused resources, object streams, stream
 compression) is applied when saving.
 
-Known limitation (first version) - DPI estimation:
-    The effective resolution of an image is estimated as *image pixels divided
-    by the page size*, i.e. as if every image covered the whole page. The real
-    on-page size (the content stream transformation matrix, CTM) is NOT parsed.
-    An image drawn smaller than the page therefore has a higher real DPI than
-    estimated and is downsampled less than it could be. The error is always on
-    the safe side: no image is reduced below the preset's target DPI.
+Effective image DPI is determined from the actual on-page placements parsed
+from page and Form XObject content streams (CTM). For each unique image XObject,
+``ref_dpi`` is the minimum DPI across all placements and both axes so that no
+placement drops below the preset's target DPI. Images whose placement cannot
+be determined from content streams are skipped (``placement_unknown``).
 """
 
 import io
@@ -32,6 +30,12 @@ from pdftoolkit.core.errors import (
     PdfWriteError,
 )
 from pdftoolkit.core.paths import default_output_path, reserve_output_path
+from pdftoolkit.core.placement import (
+    ImagePlacement,
+    collect_image_placements,
+    compute_ref_dpi,
+    inherited_page_value,
+)
 from pdftoolkit.core.reader import open_pdf
 
 logger = logging.getLogger(__name__)
@@ -40,15 +44,14 @@ ProgressCallback = Callable[[int, int], None]
 CancelCheck = Callable[[], bool]
 
 OUTPUT_TAG = "compressed"
-POINTS_PER_INCH = 72.0
 SUPPORTED_BITS_PER_COMPONENT = 8
+SCALE_PASSTHROUGH_THRESHOLD = 0.9
 # PDF color space -> Pillow mode. Everything else (CMYK, Indexed, ICCBased, ...) is skipped.
 SUPPORTED_COLOR_SPACES: dict[str, str] = {"/DeviceRGB": "RGB", "/DeviceGray": "L"}
 UNSUPPORTED_FILTERS = frozenset({"/JBIG2Decode", "/CCITTFaxDecode", "/JPXDecode"})
 TRANSPARENCY_KEYS = ("/SMask", "/Mask", "/SMaskInData")
 # Pillow's default decompression-bomb threshold; guards memory against hostile PDFs.
 MAX_IMAGE_PIXELS = 89_478_485
-MAX_PAGE_TREE_DEPTH = 64
 
 
 class CompressionPreset(Enum):
@@ -75,14 +78,16 @@ class CompressionResult:
             ``already_optimized`` (no file was written).
         images_processed: Images downsampled and re-encoded.
         images_skipped: Unsupported images left untouched (transparency, masks,
-            1-bit, JBIG2/CCITT/JPX, Indexed, CMYK, other color spaces, ...).
+            1-bit, JBIG2/CCITT/JPX, Indexed, CMYK, other color spaces,
+            unknown placement, ...).
         images_unchanged: Supported images kept as-is because they were already
             at or below the target DPI or re-encoding would not make them smaller.
         already_optimized: The result would not be smaller than the input, so no
             output file was produced.
         skip_reasons: Counts of skipped images keyed by reason (e.g. ``"smask"``,
             ``"mask"``, ``"imagemask"``, ``"1bit"``, ``"jbig2"``, ``"ccitt"``,
-            ``"indexed"``, ``"cmyk"``, ``"unknown_colorspace"``).
+            ``"indexed"``, ``"cmyk"``, ``"unknown_colorspace"``,
+            ``"placement_unknown"``).
         unchanged_reasons: Counts of unchanged images keyed by reason
             (``"dpi_below_target"``, ``"not_smaller"``).
     """
@@ -114,10 +119,10 @@ class _Outcome(Enum):
 
 @dataclass
 class _ImageTarget:
-    """A unique image XObject and the sizes (inches) of all pages that use it."""
+    """A unique image XObject and all of its on-page placements."""
 
     stream: pikepdf.Stream
-    page_sizes: set[tuple[float, float]] = field(default_factory=set)
+    placements: list[ImagePlacement] = field(default_factory=list)
 
 
 @dataclass
@@ -154,8 +159,11 @@ def compress_pdf(
     temporary file in the target folder and then moved into place; an existing
     file is never overwritten (a ``" (N)"`` suffix is added instead).
 
-    Effective image DPI is estimated from the page size, not from the actual
-    placement on the page (see the module docstring, "Known limitation").
+    Effective image DPI is computed from the actual on-page CTM placements.
+    For each unique image XObject, ``ref_dpi`` is the minimum DPI across all
+    placements and both axes. If ``preset.target_dpi / ref_dpi > 0.9``, the
+    image is left untouched (``dpi_below_target``). Images without any known
+    placement are skipped with ``placement_unknown``.
 
     Args:
         source: The PDF to compress.
@@ -253,18 +261,18 @@ def compress_pdf(
 
 
 def _collect_images(pdf: pikepdf.Pdf) -> list[_ImageTarget]:
-    """Return each unique image XObject once, with every page size it appears on."""
+    """Return each unique image XObject once, paired with all of its CTM placements."""
+    placements_by_objgen = collect_image_placements(pdf)
     targets: dict[tuple[int, int], _ImageTarget] = {}
     for page in pdf.pages:
-        page_size = _page_size_inches(page.obj)
-        resources = _inherited_value(page.obj, "/Resources")
-        _collect_from_resources(resources, page_size, targets, visited_forms=set())
+        resources = inherited_page_value(page.obj, "/Resources")
+        _collect_from_resources(resources, placements_by_objgen, targets, visited_forms=set())
     return list(targets.values())
 
 
 def _collect_from_resources(
     resources: pikepdf.Object | None,
-    page_size: tuple[float, float] | None,
+    placements_by_objgen: dict[tuple[int, int], list[ImagePlacement]],
     targets: dict[tuple[int, int], _ImageTarget],
     visited_forms: set[tuple[int, int]],
 ) -> None:
@@ -279,52 +287,16 @@ def _collect_from_resources(
         key = xobject.objgen
         subtype = xobject.get("/Subtype")
         if subtype == pikepdf.Name.Image:
-            target = targets.setdefault(key, _ImageTarget(stream=xobject))
-            if page_size is not None:
-                target.page_sizes.add(page_size)
+            if key not in targets:
+                targets[key] = _ImageTarget(
+                    stream=xobject,
+                    placements=list(placements_by_objgen.get(key, ())),
+                )
         elif subtype == pikepdf.Name.Form and key not in visited_forms:
             visited_forms.add(key)  # guards against self-referencing forms
-            _collect_from_resources(xobject.get("/Resources"), page_size, targets, visited_forms)
-
-
-def _inherited_value(page_obj: pikepdf.Dictionary, key: str) -> pikepdf.Object | None:
-    """Look up an inheritable page attribute, walking up the page tree."""
-    node: pikepdf.Object | None = page_obj
-    for _ in range(MAX_PAGE_TREE_DEPTH):
-        if not isinstance(node, pikepdf.Dictionary):
-            return None
-        if key in node:
-            return node[key]
-        node = node.get("/Parent")
-    return None
-
-
-def _page_size_inches(page_obj: pikepdf.Dictionary) -> tuple[float, float] | None:
-    """Return the MediaBox size in inches, or ``None`` if it is missing or invalid."""
-    box = _inherited_value(page_obj, "/MediaBox")
-    try:
-        x1, y1, x2, y2 = (float(value) for value in box)
-        user_unit = float(page_obj.get("/UserUnit", 1))
-    except (TypeError, ValueError):
-        return None
-    width = abs(x2 - x1) * user_unit / POINTS_PER_INCH
-    height = abs(y2 - y1) * user_unit / POINTS_PER_INCH
-    if width <= 0 or height <= 0:
-        return None
-    return width, height
-
-
-def _estimate_dpi(width_px: int, height_px: int, page_sizes: set[tuple[float, float]]) -> float:
-    """Estimate DPI as if the image covered the page (see module docstring).
-
-    Orientation-independent (long side vs. long side) and conservative: the
-    lowest estimate over all pages and both axes is returned.
-    """
-    long_px, short_px = max(width_px, height_px), min(width_px, height_px)
-    return min(
-        min(long_px / max(page_w, page_h), short_px / min(page_w, page_h))
-        for page_w, page_h in page_sizes
-    )
+            _collect_from_resources(
+                xobject.get("/Resources"), placements_by_objgen, targets, visited_forms
+            )
 
 
 # --- per-image processing -----------------------------------------------------------
@@ -399,18 +371,20 @@ def _filter_names(stream: pikepdf.Stream) -> list[str]:
 def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Outcome, str | None]:
     stream = target.stream
     reason = _skip_reason(stream)
-    if reason is None and not target.page_sizes:
-        reason = "unknown_page_size"
     if reason is not None:
         logger.debug("Skipping image %s: %s", stream.objgen, reason)
         return _Outcome.SKIPPED, reason
 
-    width, height = int(stream.Width), int(stream.Height)
-    dpi = _estimate_dpi(width, height, target.page_sizes)
-    if dpi <= preset.target_dpi:
-        return _Outcome.UNCHANGED, "dpi_below_target"  # never upscale or re-encode small images
+    ref_dpi = compute_ref_dpi(target.placements)
+    if ref_dpi is None or ref_dpi <= 0:
+        logger.debug("Skipping image %s: placement_unknown", stream.objgen)
+        return _Outcome.SKIPPED, "placement_unknown"
 
-    scale = preset.target_dpi / dpi
+    scale = preset.target_dpi / ref_dpi
+    if scale > SCALE_PASSTHROUGH_THRESHOLD:
+        return _Outcome.UNCHANGED, "dpi_below_target"  # never upscale or marginally resize
+
+    width, height = int(stream.Width), int(stream.Height)
     new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
     mode = SUPPORTED_COLOR_SPACES[str(stream.ColorSpace)]
     try:

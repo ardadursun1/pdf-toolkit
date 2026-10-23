@@ -155,6 +155,41 @@ def _save_rotated_ctm_pdf() -> None:
     pdf.save(FIXTURES_DIR / "image_rotated_ctm.pdf", deterministic_id=True)
 
 
+def _save_striped_pdf() -> None:
+    # Simulate "Print to PDF" horizontal image strips:
+    # 8 strips of 1800 x 250 px each (total 1800 x 2000 px), placed on a 6x8 inch region
+    # (432 x 576 pt -> 432 x 72 pt per strip -> 300 DPI x 250 DPI).
+    pdf = pikepdf.new()
+    full_img = _make_sample_rgb_image(1800, 2000, seed=42)
+    num_strips = 8
+    strip_px_h = 2000 // num_strips  # 250 px
+    strip_pt_w = 432.0  # 6 inches -> 1800 / 6 = 300 DPI
+    strip_pt_h = 72.0  # 1 inch per strip -> 250 / 1 = 250 DPI
+
+    xobjects = pikepdf.Dictionary()
+    commands: list[str] = []
+    for idx in range(num_strips):
+        y_top_px = idx * strip_px_h
+        crop = full_img.crop((0, y_top_px, 1800, y_top_px + strip_px_h))
+        stream = _make_image_stream(pdf, crop)
+        name = f"Im{idx}"
+        xobjects[f"/{name}"] = stream
+        # Place from top to bottom starting at y = 100 + (num_strips - 1 - idx) * strip_pt_h
+        y_pt = 100.0 + (num_strips - 1 - idx) * strip_pt_h
+        commands.append(f"q {strip_pt_w:.1f} 0 0 {strip_pt_h:.1f} 72 {y_pt:.1f} cm /{name} Do Q")
+
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=A4_MEDIABOX,
+            Resources=pikepdf.Dictionary(XObject=xobjects),
+            Contents=pdf.make_stream("\n".join(commands).encode()),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(FIXTURES_DIR / "image_striped.pdf", deterministic_id=True)
+
+
 def main() -> None:
     """Write all fixtures into the fixtures directory (deterministic output)."""
     with _make_text_pdf(TEXT_PAGE_COUNT) as pdf:
@@ -173,6 +208,7 @@ def main() -> None:
     _save_multipage_images_pdf()
     _save_shared_image_pdf()
     _save_rotated_ctm_pdf()
+    _save_striped_pdf()
 
 
 if __name__ == "__main__":

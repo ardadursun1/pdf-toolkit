@@ -1,5 +1,6 @@
 """Developer diagnostic tool to inspect raster images in a PDF.
 
+Uses ``pdftoolkit.core.placement`` for all CTM and DPI calculations.
 Prints a table with:
 - Page number & page /Rotate attribute
 - Image objgen
@@ -7,20 +8,14 @@ Prints a table with:
 - ColorSpace, Filter(s), BitsPerComponent
 - SMask / Mask presence
 - Raw stream size (bytes)
-- Estimated DPI (as computed by pdftoolkit.core.compress: pixels / page_size)
-- Actual on-page size (points) and actual DPI computed via the Content Stream
-  Transformation Matrix (CTM), handling rotated and skewed matrices using
-  width = hypot(a, b) and height = hypot(c, d).
-
-Note: The CTM calculation here is strictly diagnostic and is NOT wired into
-the compression module.
+- Ref DPI (minimum DPI across all placements and both axes of that image)
+- Actual on-page size (points) and actual DPI for each placement
 
 Usage:
     python scripts/inspect_images.py path/to/file.pdf
 """
 
 import argparse
-import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,17 +23,15 @@ from pathlib import Path
 import pikepdf
 
 from pdftoolkit.core import PdfToolkitError
-from pdftoolkit.core.compress import (
-    POINTS_PER_INCH,
-    _estimate_dpi,
-    _filter_names,
-    _inherited_value,
-    _page_size_inches,
+from pdftoolkit.core.compress import _filter_names
+from pdftoolkit.core.placement import (
+    ImagePlacement,
+    collect_image_placements,
+    compute_ref_dpi,
+    inherited_page_value,
+    page_rotation,
 )
 from pdftoolkit.core.reader import open_pdf
-
-Matrix = tuple[float, float, float, float, float, float]
-IDENTITY_MATRIX: Matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,54 +48,11 @@ class ImageInspectionRow:
     bits_per_component: int
     has_mask: str
     raw_bytes: int
-    estimated_dpi: float | None
+    ref_dpi: float | None
     placed_width_pt: float | None
     placed_height_pt: float | None
     actual_dpi_x: float | None
     actual_dpi_y: float | None
-
-
-def multiply_ctm(m1: Matrix, m2: Matrix) -> Matrix:
-    """Multiply two 3x3 PDF affine transformation matrices ``m1 x m2`` (pre-multiplication)."""
-    a1, b1, c1, d1, e1, f1 = m1
-    a2, b2, c2, d2, e2, f2 = m2
-    return (
-        a1 * a2 + b1 * c2,
-        a1 * b2 + b1 * d2,
-        c1 * a2 + d1 * c2,
-        c1 * b2 + d1 * d2,
-        e1 * a2 + f1 * c2 + e2,
-        e1 * b2 + f1 * d2 + f2,
-    )
-
-
-def ctm_placed_size_points(ctm: Matrix) -> tuple[float, float]:
-    """Return ``(width_pt, height_pt)`` of the unit square under ``ctm``.
-
-    Correctly handles rotation and skew:
-        width  = hypot(a, b)
-        height = hypot(c, d)
-    """
-    a, b, c, d, _, _ = ctm
-    return math.hypot(a, b), math.hypot(c, d)
-
-
-def ctm_actual_dpi(width_px: int, height_px: int, ctm: Matrix) -> tuple[float, float] | None:
-    """Return ``(dpi_x, dpi_y)`` for an image of ``width_px x height_px`` drawn under ``ctm``."""
-    width_pt, height_pt = ctm_placed_size_points(ctm)
-    if width_pt <= 0 or height_pt <= 0:
-        return None
-    dpi_x = width_px / (width_pt / POINTS_PER_INCH)
-    dpi_y = height_px / (height_pt / POINTS_PER_INCH)
-    return dpi_x, dpi_y
-
-
-def _page_rotation(page_obj: pikepdf.Dictionary) -> int:
-    rot = _inherited_value(page_obj, "/Rotate")
-    try:
-        return int(rot) if rot is not None else 0
-    except (TypeError, ValueError):
-        return 0
 
 
 def _format_color_space(cs: pikepdf.Object | None) -> str:
@@ -128,93 +78,6 @@ def _format_mask_flag(stream: pikepdf.Stream) -> str:
     return ",".join(flags) if flags else "No"
 
 
-def _collect_ctm_placements(
-    content_owner: pikepdf.Page | pikepdf.Stream,
-    resources: pikepdf.Object | None,
-    initial_ctm: Matrix,
-    visited_forms: set[tuple[int, int]],
-) -> list[tuple[pikepdf.Stream, Matrix]]:
-    """Parse a page or Form XObject content stream and return ``(image_stream, ctm)`` pairs."""
-    if not isinstance(resources, pikepdf.Dictionary):
-        return []
-    xobjects = resources.get("/XObject")
-    if not isinstance(xobjects, pikepdf.Dictionary):
-        return []
-
-    placements: list[tuple[pikepdf.Stream, Matrix]] = []
-    ctm_stack: list[Matrix] = []
-    current_ctm = initial_ctm
-
-    try:
-        instructions = pikepdf.parse_content_stream(content_owner)
-    except pikepdf.PdfError:
-        return []
-
-    for operands, operator in instructions:
-        op = str(operator)
-        if op == "q":
-            ctm_stack.append(current_ctm)
-        elif op == "Q":
-            if ctm_stack:
-                current_ctm = ctm_stack.pop()
-        elif op == "cm" and len(operands) == 6:
-            try:
-                m: Matrix = tuple(float(v) for v in operands)  # type: ignore[assignment]
-                current_ctm = multiply_ctm(m, current_ctm)
-            except (TypeError, ValueError):
-                continue
-        elif op == "Do" and len(operands) == 1:
-            name = str(operands[0])
-            target = xobjects.get(name)
-            if not isinstance(target, pikepdf.Stream):
-                continue
-            subtype = target.get("/Subtype")
-            if subtype == pikepdf.Name.Image:
-                placements.append((target, current_ctm))
-            elif subtype == pikepdf.Name.Form and target.objgen not in visited_forms:
-                visited_forms.add(target.objgen)
-                form_matrix = IDENTITY_MATRIX
-                raw_matrix = target.get("/Matrix")
-                if isinstance(raw_matrix, pikepdf.Array) and len(raw_matrix) == 6:
-                    try:
-                        form_matrix = tuple(float(v) for v in raw_matrix)  # type: ignore[assignment]
-                    except (TypeError, ValueError):
-                        form_matrix = IDENTITY_MATRIX
-                combined_ctm = multiply_ctm(form_matrix, current_ctm)
-                form_res = target.get("/Resources") or resources
-                placements.extend(
-                    _collect_ctm_placements(target, form_res, combined_ctm, visited_forms)
-                )
-
-    return placements
-
-
-def inspect_pdf_images(path: Path | str) -> list[ImageInspectionRow]:
-    """Return diagnostic rows for all images in ``path``."""
-    pdf_path = Path(path)
-    rows: list[ImageInspectionRow] = []
-    with open_pdf(pdf_path) as pdf:
-        for page_index, page in enumerate(pdf.pages, start=1):
-            page_size = _page_size_inches(page.obj)
-            page_rot = _page_rotation(page.obj)
-            resources = _inherited_value(page.obj, "/Resources")
-            placements = _collect_ctm_placements(
-                page, resources, IDENTITY_MATRIX, visited_forms=set()
-            )
-
-            seen_on_page: set[tuple[int, int]] = set()
-            for stream, ctm in placements:
-                seen_on_page.add(stream.objgen)
-                rows.append(_build_row(page_index, page_rot, page_size, stream, ctm))
-
-            # Also include any resource XObject images not drawn via 'Do'
-            for stream in _iter_resource_images(resources, visited_forms=set()):
-                if stream.objgen not in seen_on_page:
-                    rows.append(_build_row(page_index, page_rot, page_size, stream, None))
-
-    return rows
-
-
 def _iter_resource_images(
     resources: pikepdf.Object | None, visited_forms: set[tuple[int, int]]
 ) -> list[pikepdf.Stream]:
@@ -236,12 +99,44 @@ def _iter_resource_images(
     return found
 
 
+def inspect_pdf_images(path: Path | str) -> list[ImageInspectionRow]:
+    """Return diagnostic rows for all images in ``path``."""
+    pdf_path = Path(path)
+    rows: list[ImageInspectionRow] = []
+    with open_pdf(pdf_path) as pdf:
+        placements_by_objgen = collect_image_placements(pdf)
+
+        for page_index, page in enumerate(pdf.pages, start=1):
+            page_rot = page_rotation(page.obj)
+            resources = inherited_page_value(page.obj, "/Resources")
+            streams_on_page: dict[tuple[int, int], pikepdf.Stream] = {
+                s.objgen: s for s in _iter_resource_images(resources, visited_forms=set())
+            }
+
+            placed_on_this_page: set[tuple[int, int]] = set()
+            for objgen, stream in streams_on_page.items():
+                all_placements = placements_by_objgen.get(objgen, [])
+                ref_dpi = compute_ref_dpi(all_placements)
+                page_placements = [p for p in all_placements if p.page_number == page_index]
+                if page_placements:
+                    placed_on_this_page.add(objgen)
+                    for placement in page_placements:
+                        rows.append(_build_row(page_index, page_rot, stream, ref_dpi, placement))
+
+            for objgen, stream in streams_on_page.items():
+                if objgen not in placed_on_this_page:
+                    ref_dpi = compute_ref_dpi(placements_by_objgen.get(objgen, []))
+                    rows.append(_build_row(page_index, page_rot, stream, ref_dpi, None))
+
+    return rows
+
+
 def _build_row(
     page_number: int,
     page_rotate: int,
-    page_size: tuple[float, float] | None,
     stream: pikepdf.Stream,
-    ctm: Matrix | None,
+    ref_dpi: float | None,
+    placement: ImagePlacement | None,
 ) -> ImageInspectionRow:
     width_px = int(stream.get("/Width", 0))
     height_px = int(stream.get("/Height", 0))
@@ -250,20 +145,6 @@ def _build_row(
     filters = ",".join(_filter_names(stream)) or "None"
     has_mask = _format_mask_flag(stream)
     raw_bytes = len(stream.read_raw_bytes())
-
-    est_dpi: float | None = None
-    if page_size is not None and width_px > 0 and height_px > 0:
-        est_dpi = _estimate_dpi(width_px, height_px, {page_size})
-
-    placed_w: float | None = None
-    placed_h: float | None = None
-    act_dpi_x: float | None = None
-    act_dpi_y: float | None = None
-    if ctm is not None:
-        placed_w, placed_h = ctm_placed_size_points(ctm)
-        actual = ctm_actual_dpi(width_px, height_px, ctm)
-        if actual is not None:
-            act_dpi_x, act_dpi_y = actual
 
     return ImageInspectionRow(
         page_number=page_number,
@@ -276,11 +157,11 @@ def _build_row(
         bits_per_component=bits,
         has_mask=has_mask,
         raw_bytes=raw_bytes,
-        estimated_dpi=est_dpi,
-        placed_width_pt=placed_w,
-        placed_height_pt=placed_h,
-        actual_dpi_x=act_dpi_x,
-        actual_dpi_y=act_dpi_y,
+        ref_dpi=ref_dpi,
+        placed_width_pt=placement.width_pt if placement is not None else None,
+        placed_height_pt=placement.height_pt if placement is not None else None,
+        actual_dpi_x=placement.dpi_x if placement is not None else None,
+        actual_dpi_y=placement.dpi_y if placement is not None else None,
     )
 
 
@@ -309,13 +190,13 @@ def main(argv: list[str] | None = None) -> int:
         "BPC",
         "SMask/Mask",
         "Raw Bytes",
-        "Est. DPI",
+        "Ref DPI",
         "Placed Size (pt)",
         "Actual DPI (CTM)",
     )
     formatted_rows: list[tuple[str, ...]] = []
     for r in rows:
-        est_str = f"{r.estimated_dpi:.1f}" if r.estimated_dpi is not None else "-"
+        ref_str = f"{r.ref_dpi:.1f}" if r.ref_dpi is not None else "-"
         if r.placed_width_pt is not None and r.placed_height_pt is not None:
             placed_str = f"{r.placed_width_pt:.1f} x {r.placed_height_pt:.1f}"
         else:
@@ -335,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                 str(r.bits_per_component),
                 r.has_mask,
                 f"{r.raw_bytes:,}",
-                est_str,
+                ref_str,
                 placed_str,
                 act_str,
             )
