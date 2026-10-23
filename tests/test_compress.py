@@ -260,3 +260,131 @@ def test_turkish_characters_and_spaces_in_path(fixtures_dir: Path, tmp_path: Pat
     assert result.output_path == nested / "örnek döküman şğı 2026_compressed.pdf"
     assert result.output_path is not None and result.output_path.is_file()
     assert get_pdf_info(result.output_path).page_count == 1
+
+
+def test_skip_reasons_breakdown_all_categories(tmp_path: Path) -> None:
+    src = tmp_path / "all_skip_reasons.pdf"
+    pdf = pikepdf.new()
+
+    def make_base_stream(raw: bytes = b"\x00" * 64) -> pikepdf.Stream:
+        s = pdf.make_stream(raw)
+        s.Type = pikepdf.Name.XObject
+        s.Subtype = pikepdf.Name.Image
+        s.Width, s.Height = 8, 8
+        s.BitsPerComponent = 8
+        s.ColorSpace = pikepdf.Name.DeviceRGB
+        return s
+
+    im_smask = make_base_stream()
+    im_smask.SMask = make_base_stream()
+
+    im_mask = make_base_stream()
+    im_mask.Mask = pikepdf.Array([0, 0])
+
+    im_imagemask = make_base_stream()
+    im_imagemask.ImageMask = True
+
+    im_1bit = make_base_stream()
+    im_1bit.BitsPerComponent = 1
+    im_1bit.ColorSpace = pikepdf.Name.DeviceGray
+
+    im_jbig2 = make_base_stream()
+    im_jbig2.Filter = pikepdf.Name.JBIG2Decode
+
+    im_ccitt = make_base_stream()
+    im_ccitt.Filter = pikepdf.Name.CCITTFaxDecode
+
+    im_indexed = make_base_stream()
+    im_indexed.ColorSpace = pikepdf.Array(
+        [pikepdf.Name.Indexed, pikepdf.Name.DeviceRGB, 1, b"\x00\x00\x00\xff\xff\xff"]
+    )
+
+    im_cmyk = make_base_stream()
+    im_cmyk.ColorSpace = pikepdf.Name.DeviceCMYK
+
+    im_unknown_cs = make_base_stream()
+    im_unknown_cs.ColorSpace = pikepdf.Name("/CalRGB")
+
+    xobjs = pikepdf.Dictionary(
+        ImSmask=im_smask,
+        ImMask=im_mask,
+        ImImageMask=im_imagemask,
+        Im1Bit=im_1bit,
+        ImJbig2=im_jbig2,
+        ImCcitt=im_ccitt,
+        ImIndexed=im_indexed,
+        ImCmyk=im_cmyk,
+        ImUnknownCs=im_unknown_cs,
+    )
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=[0, 0, 595, 842],
+            Resources=pikepdf.Dictionary(XObject=xobjs),
+            Contents=pdf.make_stream(b""),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(src)
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.images_skipped == 9
+    assert result.skip_reasons == {
+        "smask": 1,
+        "mask": 1,
+        "imagemask": 1,
+        "1bit": 1,
+        "jbig2": 1,
+        "ccitt": 1,
+        "indexed": 1,
+        "cmyk": 1,
+        "unknown_colorspace": 1,
+    }
+
+
+def test_unchanged_reasons_dpi_below_target_and_not_smaller(tmp_path: Path) -> None:
+    src = tmp_path / "unchanged_reasons.pdf"
+    pdf = pikepdf.new()
+
+    # 1) Small image: 100x100 on A4 (~12 DPI <= 100 DPI) -> dpi_below_target
+    small_img = Image.new("RGB", (100, 100), color=(10, 20, 30))
+    im_small = pdf.make_stream(small_img.tobytes())
+    im_small.Type = pikepdf.Name.XObject
+    im_small.Subtype = pikepdf.Name.Image
+    im_small.Width, im_small.Height = 100, 100
+    im_small.ColorSpace = pikepdf.Name.DeviceRGB
+    im_small.BitsPerComponent = 8
+
+    # 2) Solid-color large image: 2000x2800 on A4 (~240 DPI > 100 DPI),
+    # Flate compresses solid zero bytes to ~5 KB whereas JPEG at 100 DPI is larger -> not_smaller
+    solid_img = Image.new("RGB", (2000, 2800), color=(0, 0, 0))
+    im_not_smaller = pdf.make_stream(solid_img.tobytes())
+    im_not_smaller.Type = pikepdf.Name.XObject
+    im_not_smaller.Subtype = pikepdf.Name.Image
+    im_not_smaller.Width, im_not_smaller.Height = 2000, 2800
+    im_not_smaller.ColorSpace = pikepdf.Name.DeviceRGB
+    im_not_smaller.BitsPerComponent = 8
+
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=[0, 0, 595, 842],
+            Resources=pikepdf.Dictionary(
+                XObject=pikepdf.Dictionary(ImSmall=im_small, ImSolid=im_not_smaller)
+            ),
+            Contents=pdf.make_stream(b"q 100 0 0 100 0 0 cm /ImSmall Do /ImSolid Do Q"),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(src)
+
+    result = compress_pdf(src, preset=CompressionPreset.LOW, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.images_unchanged == 2
+    assert result.unchanged_reasons == {
+        "dpi_below_target": 1,
+        "not_smaller": 1,
+    }

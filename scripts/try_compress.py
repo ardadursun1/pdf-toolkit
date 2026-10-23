@@ -11,7 +11,13 @@ from pathlib import Path
 
 import pikepdf
 
-from pdftoolkit.core import CompressionPreset, PdfToolkitError, compress_pdf, get_pdf_info
+from pdftoolkit.core import (
+    CompressionPreset,
+    CompressionResult,
+    PdfToolkitError,
+    compress_pdf,
+    get_pdf_info,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO_ROOT / "out"
@@ -52,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         "Output",
     )
     rows: list[tuple[str, ...]] = []
+    results_by_preset: list[tuple[CompressionPreset, CompressionResult]] = []
     warnings: list[str] = []
 
     for preset in (CompressionPreset.LOW, CompressionPreset.MEDIUM, CompressionPreset.HIGH):
@@ -59,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         t0 = time.perf_counter()
         result = compress_pdf(source_path, preset=preset, output=desired_out)
         elapsed = time.perf_counter() - t0
+        results_by_preset.append((preset, result))
 
         if result.output_path is not None:
             with pikepdf.open(result.output_path) as out_pdf:
@@ -95,6 +103,13 @@ def main(argv: list[str] | None = None) -> int:
     print(sep)
     for row in rows:
         print(fmt.format(*row))
+
+    print("\nReason Breakdown by Preset:")
+    for preset, result in results_by_preset:
+        print(
+            f"  {preset.name:<6} -> skip_reasons={result.skip_reasons}, "
+            f"unchanged_reasons={result.unchanged_reasons}"
+        )
 
     if warnings:
         print()

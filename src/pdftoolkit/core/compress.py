@@ -80,6 +80,11 @@ class CompressionResult:
             at or below the target DPI or re-encoding would not make them smaller.
         already_optimized: The result would not be smaller than the input, so no
             output file was produced.
+        skip_reasons: Counts of skipped images keyed by reason (e.g. ``"smask"``,
+            ``"mask"``, ``"imagemask"``, ``"1bit"``, ``"jbig2"``, ``"ccitt"``,
+            ``"indexed"``, ``"cmyk"``, ``"unknown_colorspace"``).
+        unchanged_reasons: Counts of unchanged images keyed by reason
+            (``"dpi_below_target"``, ``"not_smaller"``).
     """
 
     source_path: Path
@@ -90,6 +95,8 @@ class CompressionResult:
     images_skipped: int
     images_unchanged: int
     already_optimized: bool
+    skip_reasons: dict[str, int] = field(default_factory=dict)
+    unchanged_reasons: dict[str, int] = field(default_factory=dict)
 
     @property
     def savings_percent(self) -> float:
@@ -118,14 +125,20 @@ class _Counters:
     processed: int = 0
     skipped: int = 0
     unchanged: int = 0
+    skip_reasons: dict[str, int] = field(default_factory=dict)
+    unchanged_reasons: dict[str, int] = field(default_factory=dict)
 
-    def add(self, outcome: _Outcome) -> None:
+    def add(self, outcome: _Outcome, reason: str | None = None) -> None:
         if outcome is _Outcome.PROCESSED:
             self.processed += 1
         elif outcome is _Outcome.SKIPPED:
             self.skipped += 1
+            if reason:
+                self.skip_reasons[reason] = self.skip_reasons.get(reason, 0) + 1
         else:
             self.unchanged += 1
+            if reason:
+                self.unchanged_reasons[reason] = self.unchanged_reasons.get(reason, 0) + 1
 
 
 def compress_pdf(
@@ -188,7 +201,8 @@ def compress_pdf(
                 counters = _Counters()
                 for done, target in enumerate(targets, start=1):
                     check_cancelled()
-                    counters.add(_process_image(target, preset))
+                    outcome, reason = _process_image(target, preset)
+                    counters.add(outcome, reason)
                     report(done, total_steps)
 
                 check_cancelled()
@@ -210,6 +224,8 @@ def compress_pdf(
                 images_skipped=counters.skipped,
                 images_unchanged=counters.unchanged,
                 already_optimized=True,
+                skip_reasons=dict(counters.skip_reasons),
+                unchanged_reasons=dict(counters.unchanged_reasons),
             )
 
         check_cancelled()
@@ -225,6 +241,8 @@ def compress_pdf(
             images_skipped=counters.skipped,
             images_unchanged=counters.unchanged,
             already_optimized=False,
+            skip_reasons=dict(counters.skip_reasons),
+            unchanged_reasons=dict(counters.unchanged_reasons),
         )
     finally:
         if temp_path is not None:
@@ -312,28 +330,60 @@ def _estimate_dpi(width_px: int, height_px: int, page_sizes: set[tuple[float, fl
 # --- per-image processing -----------------------------------------------------------
 
 
+def _classify_color_space_skip(color_space: pikepdf.Object | None) -> str | None:
+    """Return ``None`` if supported, else one of ``indexed``, ``cmyk``, ``unknown_colorspace``."""
+    if isinstance(color_space, pikepdf.Name):
+        cs_name = str(color_space)
+        if cs_name in SUPPORTED_COLOR_SPACES:
+            return None
+        if cs_name == "/DeviceCMYK":
+            return "cmyk"
+        if cs_name == "/Indexed":
+            return "indexed"
+        return "unknown_colorspace"
+    if isinstance(color_space, pikepdf.Array) and len(color_space) > 0:
+        first = str(color_space[0])
+        if first == "/Indexed":
+            return "indexed"
+        if first == "/DeviceCMYK":
+            return "cmyk"
+    return "unknown_colorspace"
+
+
 def _skip_reason(stream: pikepdf.Stream) -> str | None:
     """Return why an image must not be touched, or ``None`` if it is supported."""
     if bool(stream.get("/ImageMask", False)):
-        return "image mask"
-    if any(key in stream for key in TRANSPARENCY_KEYS):
-        return "transparency"
-    if any(name in UNSUPPORTED_FILTERS for name in _filter_names(stream)):
-        return "unsupported filter"
-    color_space = stream.get("/ColorSpace")
-    if not isinstance(color_space, pikepdf.Name) or str(color_space) not in SUPPORTED_COLOR_SPACES:
-        return "unsupported color space"
-    if "/Decode" in stream:
-        return "custom decode array"
+        return "imagemask"
+    if "/SMask" in stream or "/SMaskInData" in stream:
+        return "smask"
+    if "/Mask" in stream:
+        return "mask"
+    filters = _filter_names(stream)
+    if "/JBIG2Decode" in filters:
+        return "jbig2"
+    if "/CCITTFaxDecode" in filters:
+        return "ccitt"
+    if any(name in UNSUPPORTED_FILTERS for name in filters):
+        return "unsupported_filter"
     try:
         bits = int(stream.get("/BitsPerComponent", 0))
+    except (TypeError, ValueError):
+        bits = 0
+    if bits == 1:
+        return "1bit"
+    cs_skip = _classify_color_space_skip(stream.get("/ColorSpace"))
+    if cs_skip is not None:
+        return cs_skip
+    if "/Decode" in stream:
+        return "custom_decode"
+    try:
         width, height = int(stream.Width), int(stream.Height)
     except (AttributeError, TypeError, ValueError):
-        return "invalid image dictionary"
+        return "invalid_image"
     if bits != SUPPORTED_BITS_PER_COMPONENT:
-        return "unsupported bit depth"
+        return "unsupported_bit_depth"
     if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
-        return "invalid or oversized dimensions"
+        return "invalid_dimensions"
     return None
 
 
@@ -346,19 +396,19 @@ def _filter_names(stream: pikepdf.Stream) -> list[str]:
     return [str(filters)]
 
 
-def _process_image(target: _ImageTarget, preset: CompressionPreset) -> _Outcome:
+def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Outcome, str | None]:
     stream = target.stream
     reason = _skip_reason(stream)
     if reason is None and not target.page_sizes:
-        reason = "page size unknown"
+        reason = "unknown_page_size"
     if reason is not None:
         logger.debug("Skipping image %s: %s", stream.objgen, reason)
-        return _Outcome.SKIPPED
+        return _Outcome.SKIPPED, reason
 
     width, height = int(stream.Width), int(stream.Height)
     dpi = _estimate_dpi(width, height, target.page_sizes)
     if dpi <= preset.target_dpi:
-        return _Outcome.UNCHANGED  # never upscale or re-encode small images
+        return _Outcome.UNCHANGED, "dpi_below_target"  # never upscale or re-encode small images
 
     scale = preset.target_dpi / dpi
     new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
@@ -370,13 +420,13 @@ def _process_image(target: _ImageTarget, preset: CompressionPreset) -> _Outcome:
         encoded = _encode_jpeg(image.resize(new_size, Image.Resampling.LANCZOS), preset)
     except (pikepdf.PikepdfError, OSError, ValueError, Image.DecompressionBombError) as exc:
         logger.debug("Skipping image %s: cannot decode (%s)", stream.objgen, exc)
-        return _Outcome.SKIPPED
+        return _Outcome.SKIPPED, "decode_error"
 
     if len(encoded) >= len(stream.read_raw_bytes()):
-        return _Outcome.UNCHANGED  # per-image rule: keep the original if not smaller
+        return _Outcome.UNCHANGED, "not_smaller"  # per-image rule: keep original if not smaller
 
     _replace_image_data(stream, encoded, new_size, mode)
-    return _Outcome.PROCESSED
+    return _Outcome.PROCESSED, None
 
 
 def _encode_jpeg(image: Image.Image, preset: CompressionPreset) -> bytes:

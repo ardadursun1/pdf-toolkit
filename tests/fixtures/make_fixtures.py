@@ -133,6 +133,28 @@ def _save_shared_image_pdf() -> None:
     pdf.save(FIXTURES_DIR / "image_shared_2_pages.pdf", deterministic_id=True)
 
 
+def _save_rotated_ctm_pdf() -> None:
+    # 600 x 300 px image placed with a 3-4-5 rotation+scale matrix:
+    # a=120, b=90 -> width = hypot(120, 90) = 150 pt
+    # c=-60, d=80 -> height = hypot(-60, 80) = 100 pt
+    # Page has /Rotate 90.
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(600, 300, seed=7)
+    stream = _make_image_stream(pdf, img)
+    content = b"q 120 90 -60 80 200 300 cm /Im0 Do Q"
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=A4_MEDIABOX,
+            Rotate=90,
+            Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=stream)),
+            Contents=pdf.make_stream(content),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(FIXTURES_DIR / "image_rotated_ctm.pdf", deterministic_id=True)
+
+
 def main() -> None:
     """Write all fixtures into the fixtures directory (deterministic output)."""
     with _make_text_pdf(TEXT_PAGE_COUNT) as pdf:
@@ -150,6 +172,7 @@ def main() -> None:
     _save_alpha_pdf()
     _save_multipage_images_pdf()
     _save_shared_image_pdf()
+    _save_rotated_ctm_pdf()
 
 
 if __name__ == "__main__":
