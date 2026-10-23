@@ -80,10 +80,12 @@ def test_inspect_images_cli_output(fixtures_dir: Path, capsys: pytest.CaptureFix
 def test_try_compress_cli_prints_reason_dicts_and_verify(
     fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    exit_code = try_compress_main(["--verify", str(fixtures_dir / "image_alpha.pdf")])
+    exit_code = try_compress_main(
+        ["--verify", "--verify-dpi", "150", str(fixtures_dir / "image_alpha.pdf")]
+    )
     captured = capsys.readouterr().out
 
     assert exit_code == 0
-    assert "Diff (p1)" in captured
-    assert "skip_reasons={'smask': 1}" in captured
+    assert "Max Diff (@150dpi)" in captured
+    assert "skip_reasons={}" in captured
     assert "unchanged_reasons=" in captured

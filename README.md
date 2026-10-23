@@ -4,15 +4,19 @@ A free, open-source desktop PDF toolkit for Windows and macOS.
 
 ## Features
 
-- **Compress PDFs** (`pdftoolkit.core.compress`): Downsamples and re-encodes raster images (DeviceRGB / DeviceGray) using three presets (`LOW`: 200 DPI / Q85, `MEDIUM`: 150 DPI / Q75, `HIGH`: 100 DPI / Q60) based on actual on-page CTM placement dimensions while preserving text, vectors, and transparency.
+- **Compress PDFs** (`pdftoolkit.core.compress`): Downsamples and re-encodes raster images (`DeviceRGB`, `DeviceGray`, and `ICCBased` with `N=1` or `N=3`) using three presets (`LOW`: 200 DPI / Q85, `MEDIUM`: 150 DPI / Q75, `HIGH`: 100 DPI / Q60) based on actual on-page CTM placement dimensions. Supports soft-masked (`/SMask`) transparency using premultiplied-alpha LANCZOS resampling while preserving text and vector content.
 - **Planned**: Merge, split, delete, reorder and rotate pages; full desktop UI.
 
 Built with Python, PySide6 (Qt), pikepdf, Pillow and pypdfium2. No AGPL dependencies.
 
 ## Known Limitations
 
-- **Unplaced / dynamic images (`placement_unknown`)**: Effective image DPI is computed from content-stream transformation matrices (`cm` / `Do` in page and nested Form XObject streams). Images whose placement cannot be determined from static page/form content streams (e.g., images referenced only inside annotations, patterns, or unreferenced resource dictionaries) are not guessed and are skipped with `placement_unknown`.
-- **Transparency and special image encodings**: Images with transparency or masks (`SMask`, `Mask`, `SMaskInData`, `ImageMask`), 1-bit monochrome images, `JBIG2Decode`/`CCITTFaxDecode`/`JPXDecode` streams, and non-RGB/Gray color spaces (`CMYK`, `Indexed`, etc.) are left untouched to prevent visual artifacts.
+- **Unplaced / dynamic images (`placement_unknown`)**: Effective image DPI is computed from content-stream transformation matrices (`cm` / `Do` in page and nested Form XObject streams). Images whose placement cannot be determined from static page/form content streams are not guessed and are skipped with `placement_unknown`.
+- **Skipped image & mask types**: To prevent visual corruption, the compressor skips and reports:
+  - Soft masks with `/Matte` (`smask_matte`), shared `/SMask` streams referenced by multiple images (`smask_shared`), non-8-bit/chained/decoded soft masks (`smask_unsupported`), and JPX `/SMaskInData` (`smask_in_data`).
+  - Explicit or color-key masks (`/Mask` -> `mask`, `/ImageMask` -> `imagemask`).
+  - `CMYK` (`DeviceCMYK` or `ICCBased` with `N=4` -> `cmyk`), `Indexed` (`indexed`), and other unsupported color spaces (`unknown_colorspace`).
+  - 1-bit monochrome images (`1bit`), `JBIG2Decode` (`jbig2`), `CCITTFaxDecode` (`ccitt`), and images with custom `/Decode` arrays (`decode_array`).
 
 ## Development
 

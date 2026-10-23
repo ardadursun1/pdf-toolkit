@@ -9,6 +9,11 @@ from page and Form XObject content streams (CTM). For each unique image XObject,
 ``ref_dpi`` is the minimum DPI across all placements and both axes so that no
 placement drops below the preset's target DPI. Images whose placement cannot
 be determined from content streams are skipped (``placement_unknown``).
+
+Supports ``DeviceRGB``, ``DeviceGray``, and ``ICCBased`` (``N=1`` or ``N=3``,
+preserving the original ``/ColorSpace`` entry), as well as soft-masked
+(``/SMask``) images using premultiplied-alpha LANCZOS resampling to prevent
+dark/bright halos along transparency edges.
 """
 
 import io
@@ -16,6 +21,7 @@ import logging
 import os
 import tempfile
 import time
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -47,10 +53,9 @@ CancelCheck = Callable[[], bool]
 OUTPUT_TAG = "compressed"
 SUPPORTED_BITS_PER_COMPONENT = 8
 SCALE_PASSTHROUGH_THRESHOLD = 0.9
-# PDF color space -> Pillow mode. Everything else (CMYK, Indexed, ICCBased, ...) is skipped.
+# Direct PDF color space names -> Pillow mode. ICCBased (N=1,3) is also supported.
 SUPPORTED_COLOR_SPACES: dict[str, str] = {"/DeviceRGB": "RGB", "/DeviceGray": "L"}
 UNSUPPORTED_FILTERS = frozenset({"/JBIG2Decode", "/CCITTFaxDecode", "/JPXDecode"})
-TRANSPARENCY_KEYS = ("/SMask", "/Mask", "/SMaskInData")
 # Pillow's default decompression-bomb threshold; guards memory against hostile PDFs.
 MAX_IMAGE_PIXELS = 89_478_485
 # 5 attempts total (4 sleeps: 50ms, 100ms, 200ms, 400ms) for transient Windows file locks.
@@ -80,17 +85,18 @@ class CompressionResult:
         compressed_size: Output size in bytes; equals ``original_size`` when
             ``already_optimized`` (no file was written).
         images_processed: Images downsampled and re-encoded.
-        images_skipped: Unsupported images left untouched (transparency, masks,
-            1-bit, JBIG2/CCITT/JPX, Indexed, CMYK, other color spaces,
-            unknown placement, ...).
+        images_skipped: Unsupported images left untouched (matte/shared/unsupported
+            SMask, explicit/color-key masks, 1-bit, JBIG2/CCITT/JPX, Indexed,
+            CMYK, unknown color spaces, decode arrays, unknown placement, ...).
         images_unchanged: Supported images kept as-is because they were already
             at or below the target DPI or re-encoding would not make them smaller.
         already_optimized: The result would not be smaller than the input, so no
             output file was produced.
-        skip_reasons: Counts of skipped images keyed by reason (e.g. ``"smask"``,
-            ``"mask"``, ``"imagemask"``, ``"1bit"``, ``"jbig2"``, ``"ccitt"``,
-            ``"indexed"``, ``"cmyk"``, ``"unknown_colorspace"``,
-            ``"placement_unknown"``).
+        skip_reasons: Counts of skipped images keyed by reason (e.g.
+            ``"smask_matte"``, ``"smask_in_data"``, ``"smask_unsupported"``,
+            ``"smask_shared"``, ``"mask"``, ``"imagemask"``, ``"1bit"``,
+            ``"jbig2"``, ``"ccitt"``, ``"indexed"``, ``"cmyk"``,
+            ``"unknown_colorspace"``, ``"decode_array"``, ``"placement_unknown"``).
         unchanged_reasons: Counts of unchanged images keyed by reason
             (``"dpi_below_target"``, ``"not_smaller"``).
     """
@@ -126,6 +132,7 @@ class _ImageTarget:
 
     stream: pikepdf.Stream
     placements: list[ImagePlacement] = field(default_factory=list)
+    smask_shared: bool = False
 
 
 @dataclass
@@ -288,6 +295,20 @@ def _collect_images(pdf: pikepdf.Pdf) -> list[_ImageTarget]:
     for page in pdf.pages:
         resources = inherited_page_value(page.obj, "/Resources")
         _collect_from_resources(resources, placements_by_objgen, targets, visited_forms=set())
+
+    # Detect SMask objects referenced by more than one image XObject.
+    smask_ref_counts: dict[tuple[int, int], int] = {}
+    for target in targets.values():
+        smask = target.stream.get("/SMask")
+        if isinstance(smask, pikepdf.Stream):
+            sm_key = smask.objgen
+            smask_ref_counts[sm_key] = smask_ref_counts.get(sm_key, 0) + 1
+
+    for target in targets.values():
+        smask = target.stream.get("/SMask")
+        if isinstance(smask, pikepdf.Stream) and smask_ref_counts.get(smask.objgen, 0) > 1:
+            target.smask_shared = True
+
     return list(targets.values())
 
 
@@ -320,35 +341,96 @@ def _collect_from_resources(
             )
 
 
-# --- per-image processing -----------------------------------------------------------
+# --- color space & skip reason analysis ---------------------------------------------
 
 
-def _classify_color_space_skip(color_space: pikepdf.Object | None) -> str | None:
-    """Return ``None`` if supported, else one of ``indexed``, ``cmyk``, ``unknown_colorspace``."""
+def _resolve_color_mode(color_space: pikepdf.Object | None) -> tuple[str | None, str | None]:
+    """Return ``(pil_mode, skip_reason)`` for a PDF ``/ColorSpace`` entry.
+
+    Supported:
+        - ``/DeviceRGB`` -> ``("RGB", None)``
+        - ``/DeviceGray`` -> ``("L", None)``
+        - ``[/ICCBased, stream]`` with ``/N == 1`` -> ``("L", None)``
+        - ``[/ICCBased, stream]`` with ``/N == 3`` -> ``("RGB", None)``
+    Unsupported:
+        - ``/DeviceCMYK``, ``[/DeviceCMYK ...]``, or ``ICCBased`` with ``/N == 4`` -> ``"cmyk"``
+        - ``/Indexed`` or ``[/Indexed ...]`` -> ``"indexed"``
+        - Anything else -> ``"unknown_colorspace"``
+    """
     if isinstance(color_space, pikepdf.Name):
         cs_name = str(color_space)
         if cs_name in SUPPORTED_COLOR_SPACES:
-            return None
+            return SUPPORTED_COLOR_SPACES[cs_name], None
         if cs_name == "/DeviceCMYK":
-            return "cmyk"
+            return None, "cmyk"
         if cs_name == "/Indexed":
-            return "indexed"
-        return "unknown_colorspace"
+            return None, "indexed"
+        return None, "unknown_colorspace"
+
     if isinstance(color_space, pikepdf.Array) and len(color_space) > 0:
         first = str(color_space[0])
+        if first == "/ICCBased" and len(color_space) >= 2:
+            profile = color_space[1]
+            if isinstance(profile, (pikepdf.Stream, pikepdf.Dictionary)):
+                try:
+                    n_components = int(profile.get("/N", 0))
+                except (TypeError, ValueError):
+                    n_components = 0
+                if n_components == 1:
+                    return "L", None
+                if n_components == 3:
+                    return "RGB", None
+                if n_components == 4:
+                    return None, "cmyk"
+            return None, "unknown_colorspace"
         if first == "/Indexed":
-            return "indexed"
+            return None, "indexed"
         if first == "/DeviceCMYK":
-            return "cmyk"
-    return "unknown_colorspace"
+            return None, "cmyk"
+
+    return None, "unknown_colorspace"
 
 
-def _skip_reason(stream: pikepdf.Stream) -> str | None:
+def _check_smask_skip_reason(smask_obj: pikepdf.Object, smask_shared: bool) -> str | None:
+    """Validate an ``/SMask`` object; return a skip reason or ``None`` if processable."""
+    if not isinstance(smask_obj, pikepdf.Stream):
+        return "smask_unsupported"
+    if "/Matte" in smask_obj:
+        return "smask_matte"
+    if smask_shared:
+        return "smask_shared"
+    if (
+        "/SMask" in smask_obj
+        or "/Mask" in smask_obj
+        or "/SMaskInData" in smask_obj
+        or bool(smask_obj.get("/ImageMask", False))
+        or "/Decode" in smask_obj
+    ):
+        return "smask_unsupported"
+    smask_filters = _filter_names(smask_obj)
+    if any(name in UNSUPPORTED_FILTERS for name in smask_filters):
+        return "smask_unsupported"
+    try:
+        bits = int(smask_obj.get("/BitsPerComponent", 0))
+        width, height = int(smask_obj.Width), int(smask_obj.Height)
+    except (AttributeError, TypeError, ValueError):
+        return "smask_unsupported"
+    if bits != SUPPORTED_BITS_PER_COMPONENT:
+        return "smask_unsupported"
+    if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+        return "smask_unsupported"
+    smask_mode, _ = _resolve_color_mode(smask_obj.get("/ColorSpace"))
+    if smask_mode != "L":
+        return "smask_unsupported"
+    return None
+
+
+def _skip_reason(stream: pikepdf.Stream, smask_shared: bool = False) -> str | None:
     """Return why an image must not be touched, or ``None`` if it is supported."""
     if bool(stream.get("/ImageMask", False)):
         return "imagemask"
-    if "/SMask" in stream or "/SMaskInData" in stream:
-        return "smask"
+    if "/SMaskInData" in stream:
+        return "smask_in_data"
     if "/Mask" in stream:
         return "mask"
     filters = _filter_names(stream)
@@ -364,11 +446,11 @@ def _skip_reason(stream: pikepdf.Stream) -> str | None:
         bits = 0
     if bits == 1:
         return "1bit"
-    cs_skip = _classify_color_space_skip(stream.get("/ColorSpace"))
+    _, cs_skip = _resolve_color_mode(stream.get("/ColorSpace"))
     if cs_skip is not None:
         return cs_skip
     if "/Decode" in stream:
-        return "custom_decode"
+        return "decode_array"
     try:
         width, height = int(stream.Width), int(stream.Height)
     except (AttributeError, TypeError, ValueError):
@@ -377,6 +459,8 @@ def _skip_reason(stream: pikepdf.Stream) -> str | None:
         return "unsupported_bit_depth"
     if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
         return "invalid_dimensions"
+    if "/SMask" in stream:
+        return _check_smask_skip_reason(stream["/SMask"], smask_shared)
     return None
 
 
@@ -389,9 +473,12 @@ def _filter_names(stream: pikepdf.Stream) -> list[str]:
     return [str(filters)]
 
 
+# --- per-image processing -----------------------------------------------------------
+
+
 def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Outcome, str | None]:
     stream = target.stream
-    reason = _skip_reason(stream)
+    reason = _skip_reason(stream, smask_shared=target.smask_shared)
     if reason is not None:
         logger.debug("Skipping image %s: %s", stream.objgen, reason)
         return _Outcome.SKIPPED, reason
@@ -407,9 +494,16 @@ def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Ou
 
     width, height = int(stream.Width), int(stream.Height)
     new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
-    mode = SUPPORTED_COLOR_SPACES[str(stream.ColorSpace)]
+    mode, _ = _resolve_color_mode(stream.get("/ColorSpace"))
+    assert mode is not None
+
+    if "/SMask" in stream:
+        smask = stream["/SMask"]
+        assert isinstance(smask, pikepdf.Stream)
+        return _process_smask_image(stream, smask, mode, (width, height), new_size, preset)
+
     try:
-        image = pikepdf.PdfImage(stream).as_pil_image()
+        image = pikepdf.PdfImage(stream).as_pil_image(apply_mask=False)
         if image.mode != mode:
             image = image.convert(mode)
         encoded = _encode_jpeg(image.resize(new_size, Image.Resampling.LANCZOS), preset)
@@ -420,26 +514,99 @@ def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Ou
     if len(encoded) >= len(stream.read_raw_bytes()):
         return _Outcome.UNCHANGED, "not_smaller"  # per-image rule: keep original if not smaller
 
-    _replace_image_data(stream, encoded, new_size, mode)
+    _replace_image_data(stream, encoded, new_size)
     return _Outcome.PROCESSED, None
+
+
+def _process_smask_image(
+    stream: pikepdf.Stream,
+    smask: pikepdf.Stream,
+    mode: str,
+    orig_size: tuple[int, int],
+    new_size: tuple[int, int],
+    preset: CompressionPreset,
+) -> tuple[_Outcome, str | None]:
+    """Downsample a base image and its soft mask together in premultiplied alpha space."""
+    try:
+        main_img = pikepdf.PdfImage(stream).as_pil_image(apply_mask=False)
+        if main_img.mode != mode:
+            main_img = main_img.convert(mode)
+        mask_img = pikepdf.PdfImage(smask).as_pil_image(apply_mask=False)
+        if mask_img.mode != "L":
+            mask_img = mask_img.convert("L")
+        if mask_img.size != orig_size:
+            mask_img = mask_img.resize(orig_size, Image.Resampling.BILINEAR)
+
+        color_out, alpha_out = _resize_premultiplied(main_img, mask_img, mode, new_size)
+        encoded_main = _encode_jpeg(color_out, preset)
+        encoded_mask = zlib.compress(alpha_out.tobytes(), level=9)
+    except (pikepdf.PikepdfError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        logger.debug("Skipping SMask image %s: cannot decode (%s)", stream.objgen, exc)
+        return _Outcome.SKIPPED, "decode_error"
+
+    orig_total = len(stream.read_raw_bytes()) + len(smask.read_raw_bytes())
+    new_total = len(encoded_main) + len(encoded_mask)
+    if new_total >= orig_total:
+        return _Outcome.UNCHANGED, "not_smaller"
+
+    _replace_image_data(stream, encoded_main, new_size)
+    _replace_smask_data(smask, encoded_mask, new_size)
+    return _Outcome.PROCESSED, None
+
+
+def _resize_premultiplied(
+    main_img: Image.Image,
+    mask_img: Image.Image,
+    mode: str,
+    new_size: tuple[int, int],
+) -> tuple[Image.Image, Image.Image]:
+    """Resize color + alpha in premultiplied space (``RGBa`` / ``La``) to prevent edge halos."""
+    if mode == "RGB":
+        r, g, b = main_img.split()
+        combined = Image.merge("RGBA", (r, g, b, mask_img))
+        resized = (
+            combined.convert("RGBa").resize(new_size, Image.Resampling.LANCZOS).convert("RGBA")
+        )
+        r2, g2, b2, alpha_out = resized.split()
+        return Image.merge("RGB", (r2, g2, b2)), alpha_out
+
+    combined_la = Image.merge("LA", (main_img, mask_img))
+    resized_la = combined_la.convert("La").resize(new_size, Image.Resampling.LANCZOS).convert("LA")
+    color_out, alpha_out = resized_la.split()
+    return color_out, alpha_out
 
 
 def _encode_jpeg(image: Image.Image, preset: CompressionPreset) -> bytes:
     buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=preset.jpeg_quality, optimize=True)
+    # Explicitly strip any attached ICC profile from the JPEG stream; the PDF's
+    # /ColorSpace entry (including [/ICCBased ...]) is preserved on the XObject.
+    image.save(
+        buffer,
+        format="JPEG",
+        quality=preset.jpeg_quality,
+        optimize=True,
+        icc_profile=None,
+    )
     return buffer.getvalue()
 
 
-def _replace_image_data(
-    stream: pikepdf.Stream, jpeg_data: bytes, size: tuple[int, int], mode: str
-) -> None:
-    """Replace the stream data in place so every reference to it stays valid."""
+def _replace_image_data(stream: pikepdf.Stream, jpeg_data: bytes, size: tuple[int, int]) -> None:
+    """Replace the stream data in place, keeping its existing ``/ColorSpace`` untouched."""
     stream.write(jpeg_data, filter=pikepdf.Name.DCTDecode)
     if "/DecodeParms" in stream:
         del stream["/DecodeParms"]
     stream.Width, stream.Height = size
     stream.BitsPerComponent = SUPPORTED_BITS_PER_COMPONENT
-    stream.ColorSpace = pikepdf.Name.DeviceRGB if mode == "RGB" else pikepdf.Name.DeviceGray
+
+
+def _replace_smask_data(smask: pikepdf.Stream, flate_data: bytes, size: tuple[int, int]) -> None:
+    """Replace the soft-mask stream with 8-bit DeviceGray FlateDecode data."""
+    smask.write(flate_data, filter=pikepdf.Name.FlateDecode)
+    if "/DecodeParms" in smask:
+        del smask["/DecodeParms"]
+    smask.Width, smask.Height = size
+    smask.BitsPerComponent = SUPPORTED_BITS_PER_COMPONENT
+    smask.ColorSpace = pikepdf.Name.DeviceGray
 
 
 # --- file handling ------------------------------------------------------------------

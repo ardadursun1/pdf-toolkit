@@ -63,17 +63,20 @@ def test_presets_order_sizes(fixtures_dir: Path, tmp_path: Path) -> None:
 
 
 def test_alpha_image_is_skipped_and_preserved(fixtures_dir: Path, tmp_path: Path) -> None:
+    # Standard SMask is now compressed while preserving /SMask; /Matte SMask is skipped.
     src = fixtures_dir / "image_alpha.pdf"
     out = tmp_path / "alpha_out.pdf"
 
     result = compress_pdf(src, preset=CompressionPreset.HIGH, output=out)
 
-    assert result.images_skipped >= 1
-    assert result.images_processed == 0
-    if result.output_path is not None:
-        with pikepdf.open(result.output_path) as pdf:
-            im = pdf.pages[0].Resources.XObject.Im0
-            assert "/SMask" in im
+    assert result.images_processed == 1
+    assert result.images_skipped == 0
+    assert result.output_path is not None
+    with pikepdf.open(result.output_path) as pdf:
+        im = pdf.pages[0].Resources.XObject.Im0
+        assert "/SMask" in im
+        smask = im.SMask
+        assert (int(im.Width), int(im.Height)) == (int(smask.Width), int(smask.Height))
 
 
 def test_shared_image_processed_once_and_reference_preserved(
@@ -276,8 +279,20 @@ def test_skip_reasons_breakdown_all_categories(tmp_path: Path) -> None:
         s.ColorSpace = pikepdf.Name.DeviceRGB
         return s
 
-    im_smask = make_base_stream()
-    im_smask.SMask = make_base_stream()
+    im_smask_matte = make_base_stream()
+    sm_matte = make_base_stream(b"\x00" * 64)
+    sm_matte.ColorSpace = pikepdf.Name.DeviceGray
+    sm_matte.Matte = [0, 0, 0]
+    im_smask_matte.SMask = sm_matte
+
+    im_smask_in_data = make_base_stream()
+    im_smask_in_data.SMaskInData = 1
+
+    im_smask_unsupported = make_base_stream()
+    sm_bad = make_base_stream(b"\x00" * 64)
+    sm_bad.ColorSpace = pikepdf.Name.DeviceGray
+    sm_bad.Decode = [1, 0]
+    im_smask_unsupported.SMask = sm_bad
 
     im_mask = make_base_stream()
     im_mask.Mask = pikepdf.Array([0, 0])
@@ -306,8 +321,13 @@ def test_skip_reasons_breakdown_all_categories(tmp_path: Path) -> None:
     im_unknown_cs = make_base_stream()
     im_unknown_cs.ColorSpace = pikepdf.Name("/CalRGB")
 
+    im_decode = make_base_stream()
+    im_decode.Decode = [1, 0, 1, 0, 1, 0]
+
     xobjs = pikepdf.Dictionary(
-        ImSmask=im_smask,
+        ImSmaskMatte=im_smask_matte,
+        ImSmaskInData=im_smask_in_data,
+        ImSmaskUnsupported=im_smask_unsupported,
         ImMask=im_mask,
         ImImageMask=im_imagemask,
         Im1Bit=im_1bit,
@@ -316,6 +336,7 @@ def test_skip_reasons_breakdown_all_categories(tmp_path: Path) -> None:
         ImIndexed=im_indexed,
         ImCmyk=im_cmyk,
         ImUnknownCs=im_unknown_cs,
+        ImDecode=im_decode,
     )
     page = pikepdf.Page(
         pikepdf.Dictionary(
@@ -331,9 +352,11 @@ def test_skip_reasons_breakdown_all_categories(tmp_path: Path) -> None:
     result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
 
     assert result.images_processed == 0
-    assert result.images_skipped == 9
+    assert result.images_skipped == 12
     assert result.skip_reasons == {
-        "smask": 1,
+        "smask_matte": 1,
+        "smask_in_data": 1,
+        "smask_unsupported": 1,
         "mask": 1,
         "imagemask": 1,
         "1bit": 1,
@@ -342,6 +365,7 @@ def test_skip_reasons_breakdown_all_categories(tmp_path: Path) -> None:
         "indexed": 1,
         "cmyk": 1,
         "unknown_colorspace": 1,
+        "decode_array": 1,
     }
 
 
@@ -732,3 +756,262 @@ def test_unexpected_error_during_processing_cleans_up_temp_file(
 
     assert not out.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_smask_rgb_small_placement_compressed_and_dimensions_match(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+
+    # 1800x1200 px placed on 3x2 inches (216x144 pt -> 600 DPI).
+    # At MEDIUM (150 DPI), output size must be (450, 300) for both main image and SMask.
+    src = fixtures_dir / "image_smask_rgb.pdf"
+    out = tmp_path / "smask_rgb_out.pdf"
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert not result.already_optimized
+    assert result.images_processed == 1
+    assert result.images_skipped == 0
+    assert result.output_path == out
+    assert get_pdf_info(out).page_count == 1
+
+    with pikepdf.open(out) as pdf:
+        im = pdf.pages[0].Resources.XObject.Im0
+        smask = im.SMask
+        assert (int(im.Width), int(im.Height)) == (450, 300)
+        assert (int(smask.Width), int(smask.Height)) == (450, 300)
+        assert str(smask.Filter) == "/FlateDecode"
+        assert str(smask.ColorSpace) == "/DeviceGray"
+        assert int(smask.BitsPerComponent) == 8
+
+    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
+    assert mad < 12.0
+
+
+def test_smask_icc_rgb_preserves_colorspace_and_renders(fixtures_dir: Path, tmp_path: Path) -> None:
+    import io
+
+    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+
+    src = fixtures_dir / "image_smask_icc_rgb.pdf"
+    out = tmp_path / "smask_icc_rgb_out.pdf"
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert not result.already_optimized
+    assert result.images_processed == 1
+    assert result.output_path == out
+    assert get_pdf_info(out).page_count == 1
+
+    with pikepdf.open(out) as pdf:
+        im = pdf.pages[0].Resources.XObject.Im0
+        cs = im.ColorSpace
+        assert isinstance(cs, pikepdf.Array)
+        assert str(cs[0]) == "/ICCBased"
+        assert int(cs[1].N) == 3
+        assert (int(im.Width), int(im.Height)) == (450, 300)
+        assert (int(im.SMask.Width), int(im.SMask.Height)) == (450, 300)
+        # Ensure no redundant ICC profile was embedded inside the JPEG stream itself
+        jpeg_pil = Image.open(io.BytesIO(im.read_raw_bytes()))
+        assert jpeg_pil.info.get("icc_profile") is None
+
+    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
+    assert mad < 12.0
+
+
+def test_smask_icc_gray_n1_compressed_and_renders(fixtures_dir: Path, tmp_path: Path) -> None:
+    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+
+    src = fixtures_dir / "image_smask_icc_gray.pdf"
+    out = tmp_path / "smask_icc_gray_out.pdf"
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert not result.already_optimized
+    assert result.images_processed == 1
+    assert result.output_path == out
+    assert get_pdf_info(out).page_count == 1
+
+    with pikepdf.open(out) as pdf:
+        im = pdf.pages[0].Resources.XObject.Im0
+        cs = im.ColorSpace
+        assert isinstance(cs, pikepdf.Array)
+        assert str(cs[0]) == "/ICCBased"
+        assert int(cs[1].N) == 1
+        assert (int(im.Width), int(im.Height)) == (450, 300)
+        assert (int(im.SMask.Width), int(im.SMask.Height)) == (450, 300)
+
+    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
+    assert mad < 12.0
+
+
+def test_smask_halo_prevention_on_feathered_edge(fixtures_dir: Path, tmp_path: Path) -> None:
+    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+
+    # The fixture has a bright circle (RGB ~248) with a soft feathered edge against
+    # completely transparent pixels whose raw RGB is BLACK (0, 0, 0).
+    # When composited onto a white PDF page, premultiplied resampling prevents the
+    # black transparent pixels from bleeding into the feathered edge.
+    src = fixtures_dir / "image_smask_halo.pdf"
+    out = tmp_path / "halo_out.pdf"
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=out)
+
+    assert not result.already_optimized
+    assert result.images_processed == 1
+    assert result.output_path == out
+
+    # Render at 144 DPI (scale=2.0) to inspect the feathered ring with high precision.
+    orig_page = render_page_pil(src, page_index=0, scale=2.0).convert("L")
+    comp_page = render_page_pil(out, page_index=0, scale=2.0).convert("L")
+
+    mad = mean_absolute_pixel_diff(
+        render_page_pil(src, page_index=0, scale=1.0),
+        render_page_pil(out, page_index=0, scale=1.0),
+    )
+    assert mad < 4.0
+
+    # Image is placed at x=[72, 288] pt, y=[150, 366] pt on a 595x842 pt page.
+    # In top-down pixel coordinates at scale=2.0 (1190x1684):
+    # center_x = (72 + 108) * 2 = 360, center_y = (842 - (150 + 108)) * 2 = 1168
+    # Feathered ring radius in 900x900 image is [250, 340] px -> in 432x432 rendered box:
+    # r_inner = 250 * (432 / 900) = 120 px, r_outer = 340 * (432 / 900) = 163.2 px.
+    cx, cy = 360.0, 1168.0
+    orig_px = orig_page.load()
+    comp_px = comp_page.load()
+    assert orig_px is not None and comp_px is not None
+
+    edge_diffs: list[float] = []
+    edge_darkenings: list[float] = []
+    for y in range(1168 - 170, 1168 + 171):
+        for x in range(360 - 170, 360 + 171):
+            r = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+            if 122.0 <= r <= 162.0:
+                o_val = float(orig_px[x, y])  # type: ignore[arg-type]
+                c_val = float(comp_px[x, y])  # type: ignore[arg-type]
+                edge_diffs.append(abs(o_val - c_val))
+                edge_darkenings.append(o_val - c_val)
+
+    mean_edge_diff = sum(edge_diffs) / len(edge_diffs)
+    mean_edge_darkening = sum(edge_darkenings) / len(edge_darkenings)
+    # Justification of thresholds:
+    # - Without premultiplied alpha, black (0,0,0) transparent pixels bleed into the
+    #   feathered boundary during LANCZOS downsampling, darkening edge pixels.
+    # - With premultiplied RGBa resampling, mean absolute diff on the feathered ring
+    #   stays < 2.0 gray levels (out of 255) and mean darkening stays < 1.0 level.
+    assert mean_edge_diff < 2.0
+    assert mean_edge_darkening < 1.0
+
+
+def test_smask_different_dimensions_from_main_image(fixtures_dir: Path, tmp_path: Path) -> None:
+    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+
+    src = fixtures_dir / "image_smask_diff_size.pdf"
+    out = tmp_path / "diff_size_out.pdf"
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert not result.already_optimized
+    assert result.images_processed == 1
+    assert result.output_path == out
+    assert get_pdf_info(out).page_count == 1
+
+    with pikepdf.open(out) as pdf:
+        im = pdf.pages[0].Resources.XObject.Im0
+        smask = im.SMask
+        assert (int(im.Width), int(im.Height)) == (600, 450)
+        assert (int(smask.Width), int(smask.Height)) == (600, 450)
+
+    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
+    assert mad < 12.0
+
+
+def test_shared_smask_between_two_images_skips_both(tmp_path: Path) -> None:
+    from tests.fixtures.make_fixtures import _make_image_stream, _make_sample_rgb_image
+
+    src = tmp_path / "shared_smask.pdf"
+    pdf = pikepdf.new()
+    im1 = _make_image_stream(pdf, _make_sample_rgb_image(1200, 1200, seed=1))
+    im2 = _make_image_stream(pdf, _make_sample_rgb_image(1200, 1200, seed=2))
+    shared_mask = _make_image_stream(pdf, Image.new("L", (1200, 1200), 200))
+    im1.SMask = shared_mask
+    im2.SMask = shared_mask
+
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=[0, 0, 595, 842],
+            Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=im1, Im1=im2)),
+            Contents=pdf.make_stream(
+                b"q 200 0 0 200 50 50 cm /Im0 Do Q q 200 0 0 200 300 50 cm /Im1 Do Q"
+            ),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(src)
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.images_skipped == 2
+    assert result.skip_reasons == {"smask_shared": 2}
+
+
+def test_smask_combined_not_smaller_keeps_both_streams_byte_identical(
+    tmp_path: Path,
+) -> None:
+    # Solid 300x300 RGB + solid 300x300 SMask placed at 72x72 pt (300 DPI > 200 DPI).
+    # Raw Flate streams are tiny (~300 B + ~100 B), while 200x200 JPEG + Flate mask is larger.
+    src = tmp_path / "smask_not_smaller.pdf"
+    pdf = pikepdf.new()
+    im = pdf.make_stream(Image.new("RGB", (300, 300), (0, 0, 0)).tobytes())
+    im.Type = pikepdf.Name.XObject
+    im.Subtype = pikepdf.Name.Image
+    im.Width, im.Height = 300, 300
+    im.ColorSpace = pikepdf.Name.DeviceRGB
+    im.BitsPerComponent = 8
+
+    sm = pdf.make_stream(Image.new("L", (300, 300), 255).tobytes())
+    sm.Type = pikepdf.Name.XObject
+    sm.Subtype = pikepdf.Name.Image
+    sm.Width, sm.Height = 300, 300
+    sm.ColorSpace = pikepdf.Name.DeviceGray
+    sm.BitsPerComponent = 8
+    im.SMask = sm
+
+    # Add an extra large compressible image on the page so the overall PDF still shrinks
+    # and writes an output file where we can verify ImSolid + its SMask stayed byte-identical.
+    from tests.fixtures.make_fixtures import _make_image_stream, _make_sample_rgb_image
+
+    im_big = _make_image_stream(pdf, _make_sample_rgb_image(1500, 1500, seed=9))
+
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=[0, 0, 595, 842],
+            Resources=pikepdf.Dictionary(XObject=pikepdf.Dictionary(ImSolid=im, ImBig=im_big)),
+            Contents=pdf.make_stream(
+                b"q 72 0 0 72 50 50 cm /ImSolid Do Q q 216 0 0 216 150 150 cm /ImBig Do Q"
+            ),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(src)
+
+    with pikepdf.open(src) as orig_pdf:
+        orig_im_raw = orig_pdf.pages[0].Resources.XObject.ImSolid.read_raw_bytes()
+        orig_sm_raw = orig_pdf.pages[0].Resources.XObject.ImSolid.SMask.read_raw_bytes()
+
+    out = tmp_path / "out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.LOW, output=out)
+
+    assert result.images_processed == 1
+    assert result.images_unchanged == 1
+    assert result.unchanged_reasons == {"not_smaller": 1}
+    assert result.output_path == out
+
+    with pikepdf.open(out) as out_pdf:
+        out_im = out_pdf.pages[0].Resources.XObject.ImSolid
+        assert out_im.read_raw_bytes() == orig_im_raw
+        assert out_im.SMask.read_raw_bytes() == orig_sm_raw

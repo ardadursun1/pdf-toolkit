@@ -1,7 +1,7 @@
 """Developer CLI tool to benchmark PDF compression across all three presets.
 
 Usage:
-    python scripts/try_compress.py [--verify] path/to/file.pdf
+    python scripts/try_compress.py [--verify] [--verify-dpi 150] path/to/file.pdf
 """
 
 import argparse
@@ -23,6 +23,7 @@ from pdftoolkit.core import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO_ROOT / "out"
+POINTS_PER_INCH = 72.0
 
 
 def _format_bytes(num_bytes: int) -> str:
@@ -43,6 +44,16 @@ def render_page_pil(pdf_path: Path, page_index: int = 0, scale: float = 1.0) -> 
         doc.close()
 
 
+def render_all_pages_pil(pdf_path: Path, dpi: float = 72.0) -> list[Image.Image]:
+    """Render all pages of ``pdf_path`` at ``dpi`` as RGB PIL images."""
+    scale = dpi / POINTS_PER_INCH
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        return [doc[idx].render(scale=scale).to_pil().convert("RGB") for idx in range(len(doc))]
+    finally:
+        doc.close()
+
+
 def mean_absolute_pixel_diff(img_a: Image.Image, img_b: Image.Image) -> float:
     """Compute mean absolute difference across all RGB channels (0..255 scale)."""
     if img_a.size != img_b.size:
@@ -57,6 +68,19 @@ def mean_absolute_pixel_diff(img_a: Image.Image, img_b: Image.Image) -> float:
     return weighted_sum / total_samples
 
 
+def max_page_render_diff(
+    orig_pages: list[Image.Image], compressed_pdf: Path, dpi: float = 72.0
+) -> float:
+    """Return the highest mean absolute pixel difference across all pages."""
+    if not orig_pages:
+        return 0.0
+    comp_pages = render_all_pages_pil(compressed_pdf, dpi=dpi)
+    return max(
+        mean_absolute_pixel_diff(orig_img, comp_img)
+        for orig_img, comp_img in zip(orig_pages, comp_pages, strict=False)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run LOW, MEDIUM, and HIGH compression presets on a PDF file."
@@ -64,7 +88,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Render page 1 of original and compressed PDFs at 72 DPI and report mean pixel diff.",
+        help="Render all pages of original and compressed PDFs and report max mean pixel diff.",
+    )
+    parser.add_argument(
+        "--verify-dpi",
+        type=float,
+        default=72.0,
+        help="DPI to use when --verify is enabled (default: 72).",
     )
     parser.add_argument("pdf", type=Path, help="Path to input PDF file")
     args = parser.parse_args(argv)
@@ -78,9 +108,9 @@ def main(argv: list[str] | None = None) -> int:
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    orig_page1_img: Image.Image | None = None
+    orig_pages: list[Image.Image] = []
     if args.verify and orig_info.page_count > 0:
-        orig_page1_img = render_page_pil(source_path, page_index=0, scale=1.0)
+        orig_pages = render_all_pages_pil(source_path, dpi=args.verify_dpi)
 
     base_headers = [
         "Preset",
@@ -93,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         "Output",
     ]
     if args.verify:
-        base_headers.append("Diff (p1)")
+        base_headers.append(f"Max Diff (@{args.verify_dpi:g}dpi)")
     headers = tuple(base_headers)
 
     rows: list[tuple[str, ...]] = []
@@ -117,13 +147,12 @@ def main(argv: list[str] | None = None) -> int:
                     f"Original={orig_info.page_count}, Output={out_pages}"
                 )
             out_label = result.output_path.name
-            if orig_page1_img is not None:
-                out_page1_img = render_page_pil(result.output_path, page_index=0, scale=1.0)
-                mad = mean_absolute_pixel_diff(orig_page1_img, out_page1_img)
+            if orig_pages:
+                mad = max_page_render_diff(orig_pages, result.output_path, dpi=args.verify_dpi)
                 diff_str = f"{mad:.2f}"
         else:
             out_label = "-"
-            if orig_page1_img is not None:
+            if orig_pages:
                 diff_str = "0.00"
 
         row_cells = [

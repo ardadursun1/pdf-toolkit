@@ -4,10 +4,11 @@ Run from the repository root:  python tests/fixtures/make_fixtures.py
 The generated files are committed so tests do not depend on this script.
 """
 
+import math
 from pathlib import Path
 
 import pikepdf
-from PIL import Image, ImageDraw
+from PIL import Image, ImageCms, ImageDraw
 
 FIXTURES_DIR = Path(__file__).resolve().parent
 TEXT_PAGE_COUNT = 3
@@ -52,6 +53,35 @@ def _make_sample_rgb_image(width: int, height: int, seed: int = 0) -> Image.Imag
     return img
 
 
+def _make_sample_gray_image(width: int, height: int, seed: int = 0) -> Image.Image:
+    """Create a rich gradient + pattern grayscale ('L') image."""
+    img = Image.new("L", (width, height))
+    draw = ImageDraw.Draw(img)
+    step = 8
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            val = ((x * 180 // width) + (y * 75 // height) + seed * 29) % 256
+            draw.rectangle([x, y, x + step - 1, y + step - 1], fill=val)
+    return img
+
+
+def _make_soft_alpha_mask(width: int, height: int) -> Image.Image:
+    """Create a smooth radial/gradient 8-bit alpha mask."""
+    mask = Image.new("L", (width, height), color=0)
+    draw = ImageDraw.Draw(mask)
+    steps = 32
+    for i in range(steps):
+        frac = (i + 1) / steps
+        alpha = round(255 * frac)
+        margin_x = round((1.0 - frac) * width * 0.35)
+        margin_y = round((1.0 - frac) * height * 0.35)
+        draw.ellipse(
+            [margin_x, margin_y, width - 1 - margin_x, height - 1 - margin_y],
+            fill=alpha,
+        )
+    return mask
+
+
 def _make_image_stream(pdf: pikepdf.Pdf, img: Image.Image) -> pikepdf.Stream:
     """Embed a Pillow RGB or L image as a FlateDecode image XObject."""
     raw = img.tobytes()
@@ -67,7 +97,11 @@ def _make_image_stream(pdf: pikepdf.Pdf, img: Image.Image) -> pikepdf.Stream:
 
 
 def _add_image_page(
-    pdf: pikepdf.Pdf, image_stream: pikepdf.Stream, label: str = "Image Page"
+    pdf: pikepdf.Pdf,
+    image_stream: pikepdf.Stream,
+    label: str = "Image Page",
+    placed_w_pt: float = 450.0,
+    placed_h_pt: float = 600.0,
 ) -> None:
     font = pdf.make_indirect(
         pikepdf.Dictionary(
@@ -77,7 +111,8 @@ def _add_image_page(
         )
     )
     content = (
-        f"BT /F1 18 Tf 72 800 Td ({label}) Tj ET\nq 450 0 0 600 72 150 cm /Im0 Do Q"
+        f"BT /F1 18 Tf 72 800 Td ({label}) Tj ET\n"
+        f"q {placed_w_pt:g} 0 0 {placed_h_pt:g} 72 150 cm /Im0 Do Q"
     ).encode()
     page = pikepdf.Page(
         pikepdf.Dictionary(
@@ -94,7 +129,7 @@ def _add_image_page(
 
 
 def _save_large_rgb_pdf() -> None:
-    # 2100 x 2970 px on A4 (~254 DPI > 200 DPI LOW preset)
+    # 2100 x 2970 px on A4
     pdf = pikepdf.new()
     img = _make_sample_rgb_image(2100, 2970, seed=1)
     stream = _make_image_stream(pdf, img)
@@ -103,15 +138,112 @@ def _save_large_rgb_pdf() -> None:
 
 
 def _save_alpha_pdf() -> None:
-    # Image with an SMask (transparency) — must be skipped by compressor
+    # Image with an SMask (transparency)
     pdf = pikepdf.new()
     img = _make_sample_rgb_image(1800, 2500, seed=2)
-    mask_img = Image.new("L", (1800, 2500), color=180)
+    mask_img = _make_soft_alpha_mask(1800, 2500)
     stream = _make_image_stream(pdf, img)
     smask = _make_image_stream(pdf, mask_img)
     stream.SMask = smask
     _add_image_page(pdf, stream, "Alpha Image Page")
     pdf.save(FIXTURES_DIR / "image_alpha.pdf", deterministic_id=True)
+
+
+def _save_smask_small_placement_pdf() -> None:
+    # 1800 x 1200 px DeviceRGB + SMask placed on 3 x 2 inches (216 x 144 pt -> 600 DPI)
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(1800, 1200, seed=3)
+    mask_img = _make_soft_alpha_mask(1800, 1200)
+    stream = _make_image_stream(pdf, img)
+    stream.SMask = _make_image_stream(pdf, mask_img)
+    _add_image_page(pdf, stream, "SMask Small Placement", placed_w_pt=216.0, placed_h_pt=144.0)
+    pdf.save(FIXTURES_DIR / "image_smask_rgb.pdf", deterministic_id=True)
+
+
+def _save_smask_icc_rgb_pdf() -> None:
+    # 1500 x 1000 px ICCBased (N=3) + SMask placed on 3 x 2 inches (216 x 144 pt -> 500 DPI)
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(1500, 1000, seed=4)
+    mask_img = _make_soft_alpha_mask(1500, 1000)
+    stream = _make_image_stream(pdf, img)
+    srgb_bytes = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    icc_stream = pdf.make_stream(srgb_bytes)
+    icc_stream.N = 3
+    icc_stream.Alternate = pikepdf.Name.DeviceRGB
+    stream.ColorSpace = pikepdf.Array([pikepdf.Name.ICCBased, icc_stream])
+    stream.SMask = _make_image_stream(pdf, mask_img)
+    _add_image_page(pdf, stream, "SMask ICC RGB", placed_w_pt=216.0, placed_h_pt=144.0)
+    pdf.save(FIXTURES_DIR / "image_smask_icc_rgb.pdf", deterministic_id=True)
+
+
+def _save_smask_icc_gray_pdf() -> None:
+    # 1500 x 1000 px ICCBased (N=1) + SMask placed on 3 x 2 inches (216 x 144 pt -> 500 DPI)
+    pdf = pikepdf.new()
+    img = _make_sample_gray_image(1500, 1000, seed=6)
+    mask_img = _make_soft_alpha_mask(1500, 1000)
+    stream = _make_image_stream(pdf, img)
+    icc_bytes = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    icc_stream = pdf.make_stream(icc_bytes)
+    icc_stream.N = 1
+    icc_stream.Alternate = pikepdf.Name.DeviceGray
+    stream.ColorSpace = pikepdf.Array([pikepdf.Name.ICCBased, icc_stream])
+    stream.SMask = _make_image_stream(pdf, mask_img)
+    _add_image_page(pdf, stream, "SMask ICC Gray", placed_w_pt=216.0, placed_h_pt=144.0)
+    pdf.save(FIXTURES_DIR / "image_smask_icc_gray.pdf", deterministic_id=True)
+
+
+def _save_smask_diff_size_pdf() -> None:
+    # Main 1600x1200 px, SMask 400x300 px, placed at 4x3 in (288x216 pt -> 400 DPI)
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(1600, 1200, seed=8)
+    mask_img = _make_soft_alpha_mask(400, 300)
+    stream = _make_image_stream(pdf, img)
+    stream.SMask = _make_image_stream(pdf, mask_img)
+    _add_image_page(pdf, stream, "SMask Diff Size", placed_w_pt=288.0, placed_h_pt=216.0)
+    pdf.save(FIXTURES_DIR / "image_smask_diff_size.pdf", deterministic_id=True)
+
+
+def _save_smask_halo_pdf() -> None:
+    # Halo test fixture: 900 x 900 px placed on 3 x 3 inches (216 x 216 pt -> 300 DPI).
+    # Visible region is a bright near-white circle (248, 250, 252) with a soft feathered edge;
+    # transparent outside pixels (alpha == 0) have BLACK RGB (0, 0, 0).
+    size = 900
+    center = size / 2.0
+    inner_r = 250.0
+    outer_r = 340.0
+
+    rgb_bytes = bytearray(size * size * 3)
+    alpha_bytes = bytearray(size * size)
+
+    for y in range(size):
+        dy = y - center
+        for x in range(size):
+            dx = x - center
+            dist = math.hypot(dx, dy)
+            idx = y * size + x
+            if dist <= outer_r:
+                # Subtle bright gradient inside the visible/feathered circle
+                r = 242 + (x * 12 // size)
+                g = 245 + (y * 10 // size)
+                b = 250
+                rgb_bytes[idx * 3 : idx * 3 + 3] = bytes((r, g, b))
+                if dist <= inner_r:
+                    alpha_bytes[idx] = 255
+                else:
+                    t = (outer_r - dist) / (outer_r - inner_r)
+                    alpha_bytes[idx] = max(1, min(254, round(255 * t)))
+            else:
+                # Completely transparent pixel with BLACK color (0, 0, 0)
+                rgb_bytes[idx * 3 : idx * 3 + 3] = b"\x00\x00\x00"
+                alpha_bytes[idx] = 0
+
+    pdf = pikepdf.new()
+    main_img = Image.frombytes("RGB", (size, size), bytes(rgb_bytes))
+    mask_img = Image.frombytes("L", (size, size), bytes(alpha_bytes))
+    stream = _make_image_stream(pdf, main_img)
+    stream.SMask = _make_image_stream(pdf, mask_img)
+    _add_image_page(pdf, stream, "Halo Test Page", placed_w_pt=216.0, placed_h_pt=216.0)
+    pdf.save(FIXTURES_DIR / "image_smask_halo.pdf", deterministic_id=True)
 
 
 def _save_multipage_images_pdf() -> None:
@@ -205,6 +337,11 @@ def main() -> None:
 
     _save_large_rgb_pdf()
     _save_alpha_pdf()
+    _save_smask_small_placement_pdf()
+    _save_smask_icc_rgb_pdf()
+    _save_smask_icc_gray_pdf()
+    _save_smask_diff_size_pdf()
+    _save_smask_halo_pdf()
     _save_multipage_images_pdf()
     _save_shared_image_pdf()
     _save_rotated_ctm_pdf()

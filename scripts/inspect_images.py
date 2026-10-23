@@ -5,8 +5,8 @@ Prints a table with:
 - Page number & page /Rotate attribute
 - Image objgen
 - Pixel dimensions (width x height)
-- ColorSpace, Filter(s), BitsPerComponent
-- SMask / Mask presence
+- ColorSpace (including ICCBased /N), Filter(s), BitsPerComponent
+- SMask / Mask presence & skip reason (if any)
 - Raw stream size (bytes)
 - Ref DPI (minimum DPI across all placements and both axes of that image)
 - Actual on-page size (points) and actual DPI for each placement
@@ -23,7 +23,7 @@ from pathlib import Path
 import pikepdf
 
 from pdftoolkit.core import PdfToolkitError
-from pdftoolkit.core.compress import _filter_names
+from pdftoolkit.core.compress import _filter_names, _skip_reason
 from pdftoolkit.core.placement import (
     ImagePlacement,
     collect_image_placements,
@@ -47,6 +47,7 @@ class ImageInspectionRow:
     filters: str
     bits_per_component: int
     has_mask: str
+    skip_reason: str | None
     raw_bytes: int
     ref_dpi: float | None
     placed_width_pt: float | None
@@ -61,11 +62,18 @@ def _format_color_space(cs: pikepdf.Object | None) -> str:
     if isinstance(cs, pikepdf.Name):
         return str(cs)
     if isinstance(cs, pikepdf.Array) and len(cs) > 0:
-        return f"[{cs[0]}...]"
+        first = str(cs[0])
+        if first == "/ICCBased" and len(cs) >= 2:
+            profile = cs[1]
+            if isinstance(profile, (pikepdf.Stream, pikepdf.Dictionary)):
+                n_val = profile.get("/N")
+                if n_val is not None:
+                    return f"[/ICCBased N={int(n_val)}]"
+        return f"[{first}...]"
     return str(cs)
 
 
-def _format_mask_flag(stream: pikepdf.Stream) -> str:
+def _format_mask_flag(stream: pikepdf.Stream, skip_reason: str | None) -> str:
     flags: list[str] = []
     if "/SMask" in stream:
         flags.append("SMask")
@@ -75,7 +83,10 @@ def _format_mask_flag(stream: pikepdf.Stream) -> str:
         flags.append("Mask")
     if bool(stream.get("/ImageMask", False)):
         flags.append("ImageMask")
-    return ",".join(flags) if flags else "No"
+    base = ",".join(flags) if flags else "No"
+    if skip_reason is not None:
+        return f"{base} (skip:{skip_reason})"
+    return base
 
 
 def _iter_resource_images(
@@ -106,6 +117,19 @@ def inspect_pdf_images(path: Path | str) -> list[ImageInspectionRow]:
     with open_pdf(pdf_path) as pdf:
         placements_by_objgen = collect_image_placements(pdf)
 
+        # Count SMask references across unique images in the document.
+        unique_images: dict[tuple[int, int], pikepdf.Stream] = {}
+        for page in pdf.pages:
+            res = inherited_page_value(page.obj, "/Resources")
+            for s in _iter_resource_images(res, visited_forms=set()):
+                unique_images.setdefault(s.objgen, s)
+
+        smask_counts: dict[tuple[int, int], int] = {}
+        for s in unique_images.values():
+            sm = s.get("/SMask")
+            if isinstance(sm, pikepdf.Stream):
+                smask_counts[sm.objgen] = smask_counts.get(sm.objgen, 0) + 1
+
         for page_index, page in enumerate(pdf.pages, start=1):
             page_rot = page_rotation(page.obj)
             resources = inherited_page_value(page.obj, "/Resources")
@@ -117,16 +141,28 @@ def inspect_pdf_images(path: Path | str) -> list[ImageInspectionRow]:
             for objgen, stream in streams_on_page.items():
                 all_placements = placements_by_objgen.get(objgen, [])
                 ref_dpi = compute_ref_dpi(all_placements)
+                sm = stream.get("/SMask")
+                smask_shared = isinstance(sm, pikepdf.Stream) and smask_counts.get(sm.objgen, 0) > 1
                 page_placements = [p for p in all_placements if p.page_number == page_index]
                 if page_placements:
                     placed_on_this_page.add(objgen)
                     for placement in page_placements:
-                        rows.append(_build_row(page_index, page_rot, stream, ref_dpi, placement))
+                        rows.append(
+                            _build_row(
+                                page_index, page_rot, stream, ref_dpi, placement, smask_shared
+                            )
+                        )
 
             for objgen, stream in streams_on_page.items():
                 if objgen not in placed_on_this_page:
                     ref_dpi = compute_ref_dpi(placements_by_objgen.get(objgen, []))
-                    rows.append(_build_row(page_index, page_rot, stream, ref_dpi, None))
+                    sm = stream.get("/SMask")
+                    smask_shared = (
+                        isinstance(sm, pikepdf.Stream) and smask_counts.get(sm.objgen, 0) > 1
+                    )
+                    rows.append(
+                        _build_row(page_index, page_rot, stream, ref_dpi, None, smask_shared)
+                    )
 
     return rows
 
@@ -137,13 +173,17 @@ def _build_row(
     stream: pikepdf.Stream,
     ref_dpi: float | None,
     placement: ImagePlacement | None,
+    smask_shared: bool = False,
 ) -> ImageInspectionRow:
     width_px = int(stream.get("/Width", 0))
     height_px = int(stream.get("/Height", 0))
     bits = int(stream.get("/BitsPerComponent", 0))
     cs_str = _format_color_space(stream.get("/ColorSpace"))
     filters = ",".join(_filter_names(stream)) or "None"
-    has_mask = _format_mask_flag(stream)
+    skip_reason = _skip_reason(stream, smask_shared=smask_shared)
+    if skip_reason is None and (ref_dpi is None or ref_dpi <= 0):
+        skip_reason = "placement_unknown"
+    has_mask = _format_mask_flag(stream, skip_reason)
     raw_bytes = len(stream.read_raw_bytes())
 
     return ImageInspectionRow(
@@ -156,6 +196,7 @@ def _build_row(
         filters=filters,
         bits_per_component=bits,
         has_mask=has_mask,
+        skip_reason=skip_reason,
         raw_bytes=raw_bytes,
         ref_dpi=ref_dpi,
         placed_width_pt=placement.width_pt if placement is not None else None,
