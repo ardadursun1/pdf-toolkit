@@ -9,17 +9,33 @@ from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QPushButton, QVBoxLay
 from pdftoolkit import strings
 
 PDF_SUFFIX = ".pdf"
-ERROR_COLOR = "#d9534f"  # readable on both light and dark backgrounds
 
-# Colors come from the active palette so the widget follows light/dark themes.
+# Colors come exclusively from the active palette so the widget follows light/dark themes.
 _STYLE_SHEET = """
 #dropArea {
     border: 2px dashed palette(placeholder-text);
     border-radius: 12px;
+    background-color: palette(base);
+}
+#dropArea:disabled {
+    border: 2px dashed palette(mid);
+    background-color: palette(window);
 }
 #dropArea[dragActive="true"] {
     border-color: palette(highlight);
     background-color: palette(alternate-base);
+}
+#dropStatusLabel {
+    color: palette(window-text);
+    padding: 4px 8px;
+}
+#dropStatusLabel[error="true"] {
+    color: palette(window-text);
+    background-color: palette(alternate-base);
+    border: 1px solid palette(highlight);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-weight: 600;
 }
 """
 
@@ -29,42 +45,72 @@ class DropArea(QFrame):
 
     file_selected = Signal(Path)
     invalid_file = Signal()
+    multiple_files_dropped = Signal()
 
     def __init__(self, parent: QFrame | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("dropArea")
         self.setAcceptDrops(True)
         self.setStyleSheet(_STYLE_SHEET)
-        self.setMinimumSize(420, 260)
+        self.setMinimumSize(420, 150)
 
-        hint_label = QLabel(strings.get("drop_hint"))
-        hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint_font = hint_label.font()
-        hint_font.setPointSizeF(hint_font.pointSizeF() * 1.3)
-        hint_label.setFont(hint_font)
+        self._hint_label = QLabel(strings.get("drop_hint"))
+        self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint_font = self._hint_label.font()
+        hint_font.setPointSizeF(hint_font.pointSizeF() * 1.25)
+        hint_font.setBold(True)
+        self._hint_label.setFont(hint_font)
 
-        browse_button = QPushButton(strings.get("browse_button"))
-        browse_button.clicked.connect(self._open_file_dialog)
+        self._browse_button = QPushButton(strings.get("browse_button"))
+        self._browse_button.clicked.connect(self._open_file_dialog)
 
         self._status_label = QLabel()
+        self._status_label.setObjectName("dropStatusLabel")
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._status_label.setWordWrap(True)
         self._status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._status_label.setVisible(False)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.addStretch()
-        layout.addWidget(hint_label)
-        layout.addWidget(browse_button, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addSpacing(16)
+        layout.addWidget(self._hint_label)
+        layout.addSpacing(6)
+        layout.addWidget(self._browse_button, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addSpacing(10)
         layout.addWidget(self._status_label)
         layout.addStretch()
 
+    @property
+    def browse_button(self) -> QPushButton:
+        """Button that opens the file chooser dialog."""
+        return self._browse_button
+
+    @property
+    def status_label(self) -> QLabel:
+        """Label displaying the loaded PDF info or error status."""
+        return self._status_label
+
+    def status_text(self) -> str:
+        """Return the current text shown in the status label."""
+        return self._status_label.text()
+
+    def is_error_status(self) -> bool:
+        """Return ``True`` if the current status line represents an error."""
+        return bool(self._status_label.property("error"))
+
     def show_status(self, text: str, is_error: bool = False) -> None:
         """Display a status line below the drop hint."""
-        self._status_label.setStyleSheet(f"color: {ERROR_COLOR};" if is_error else "")
+        self._status_label.setProperty("error", is_error)
         self._status_label.setText(text)
+        self._status_label.setVisible(bool(text))
+        self._status_label.style().unpolish(self._status_label)
+        self._status_label.style().polish(self._status_label)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if not self.isEnabled():
+            event.ignore()
+            return
         if any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
             self._set_drag_active(True)
@@ -77,6 +123,9 @@ class DropArea(QFrame):
 
     def dropEvent(self, event: QDropEvent) -> None:
         self._set_drag_active(False)
+        if not self.isEnabled():
+            event.ignore()
+            return
         local_paths = [
             Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()
         ]
@@ -84,6 +133,8 @@ class DropArea(QFrame):
         event.acceptProposedAction()
         if pdf_paths:
             self.file_selected.emit(pdf_paths[0])
+            if len(local_paths) > 1:
+                self.multiple_files_dropped.emit()
         else:
             self.invalid_file.emit()
 

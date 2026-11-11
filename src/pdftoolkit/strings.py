@@ -8,6 +8,7 @@ Usage::
 """
 
 DEFAULT_LANGUAGE = "en"
+SUPPORTED_LANGUAGES = ("en", "tr")
 
 _STRINGS: dict[str, dict[str, str]] = {
     "en": {
@@ -16,14 +17,72 @@ _STRINGS: dict[str, dict[str, str]] = {
         "browse_button": "Choose PDF…",
         "file_dialog_title": "Choose a PDF file",
         "file_dialog_filter": "PDF files (*.pdf)",
+        "output_folder_dialog_title": "Choose output folder",
         "file_summary": "{name} — {size}",
+        "file_info_summary": "{name} — {pages} pages · {size}",
+        "single_file_notice": "Only one file is supported at a time; the first PDF was selected.",
+        "preset_group_title": "Compression Level",
+        "preset_low_label": "Low — High quality, modest reduction (200 DPI)",
+        "preset_medium_label": "Medium — Balanced quality and size (150 DPI)",
+        "preset_high_label": "High — Smallest size, softer images (100 DPI)",
+        "output_group_title": "Output",
+        "output_path_label": "Target: {path}",
+        "output_path_placeholder": "Output path will appear here once a PDF is selected",
+        "change_folder_button": "Change folder…",
+        "compress_button": "Compress",
+        "cancel_button": "Cancel",
+        "status_preparing": "Preparing…",
+        "status_compressing": "Compressing… ({done}/{total})",
+        "status_cancelling": "Cancelling…",
+        "status_cancelled": "Cancelled.",
+        "result_group_title": "Result",
+        "result_size_summary": "Original: {original} → New: {compressed} ({savings}% saved)",
+        "result_images_summary": (
+            "Images — Processed: {processed} · Unchanged: {unchanged} · Skipped: {skipped}"
+        ),
+        "result_output_file": "Output file: {name}",
+        "result_already_optimized": "This file is already optimized; no new file was created.",
+        "show_in_folder_button": "Show in folder",
+        "details_title": "Details",
+        "reason_item": "• {reason}: {count}",
+        "reason_dpi_below_target": "Resolution is already at or below target DPI, kept as-is",
+        "reason_not_smaller": "Re-encoding did not reduce size, original kept",
+        "reason_smask_matte": "Transparency mask uses special Matte pre-blending, skipped",
+        "reason_smask_in_data": "Transparency mask is embedded in image data, skipped",
+        "reason_smask_shared": "Transparency mask is shared across multiple images, skipped",
+        "reason_smask_unsupported": "Unsupported transparency mask format, skipped",
+        "reason_mask": "Contains explicit or color-key mask, skipped",
+        "reason_imagemask": "Stencil image mask (ImageMask), skipped",
+        "reason_1bit": "1-bit monochrome image, skipped",
+        "reason_jbig2": "JBIG2 compressed image, skipped",
+        "reason_ccitt": "CCITT fax compressed image, skipped",
+        "reason_unsupported_filter": "Unsupported image filter (JPX/JPEG2000, etc.), skipped",
+        "reason_indexed": "Indexed (palette) color space, skipped",
+        "reason_cmyk": "CMYK print color space, skipped",
+        "reason_unknown_colorspace": "Unsupported color space, skipped",
+        "reason_decode_array": "Contains custom color Decode array, skipped",
+        "reason_unsupported_bit_depth": "Non-8-bit color depth, skipped",
+        "reason_invalid_image": "Invalid image metadata, skipped",
+        "reason_invalid_dimensions": "Invalid or excessively large image dimensions, skipped",
+        "reason_placement_unknown": "On-page placement size could not be determined, skipped",
+        "reason_decode_error": "Image data could not be decoded, skipped",
+        "reason_unknown": "Other reason ({code})",
         "error_not_pdf": "Only PDF files are supported.",
         "error_not_found": "File not found: {name}",
-        "error_access": "The file cannot be read. Check permissions or close other programs "
-        "using it: {name}",
+        "error_access": (
+            "The file cannot be read. Check permissions or close other programs using it: {name}"
+        ),
         "error_encrypted": "This PDF is password protected: {name}",
         "error_corrupted": "This file is not a valid PDF or is corrupted: {name}",
+        "error_write": (
+            "Could not write output file ({name}). Check folder permissions and disk space, "
+            "or choose another folder using 'Change folder…'."
+        ),
         "error_unexpected": "An unexpected error occurred while reading: {name}",
+        "error_unexpected_general": "An unexpected error occurred.",
+        "error_details_title": "Error details",
+        "copy_error_button": "Copy to clipboard",
+        "copied_error_button": "Copied",
     },
     "tr": {
         "app_title": "PDF Toolkit",
@@ -31,14 +90,74 @@ _STRINGS: dict[str, dict[str, str]] = {
         "browse_button": "PDF seç…",
         "file_dialog_title": "Bir PDF dosyası seçin",
         "file_dialog_filter": "PDF dosyaları (*.pdf)",
+        "output_folder_dialog_title": "Çıktı klasörünü seçin",
         "file_summary": "{name} — {size}",
+        "file_info_summary": "{name} — {pages} sayfa · {size}",
+        "single_file_notice": "Tek seferde yalnızca bir dosya destekleniyor; ilk PDF seçildi.",
+        "preset_group_title": "Sıkıştırma Seviyesi",
+        "preset_low_label": "Düşük — Yüksek kalite, daha az küçülme (200 DPI)",
+        "preset_medium_label": "Orta — Dengeli kalite ve boyut (150 DPI)",
+        "preset_high_label": "Yüksek — En küçük boyut, görseller yumuşar (100 DPI)",
+        "output_group_title": "Çıktı",
+        "output_path_label": "Hedef: {path}",
+        "output_path_placeholder": "PDF seçildiğinde çıktı yolu burada gösterilir",
+        "change_folder_button": "Klasörü değiştir…",
+        "compress_button": "Sıkıştır",
+        "cancel_button": "İptal",
+        "status_preparing": "Hazırlanıyor…",
+        "status_compressing": "Sıkıştırılıyor… ({done}/{total})",
+        "status_cancelling": "İptal ediliyor…",
+        "status_cancelled": "İptal edildi.",
+        "result_group_title": "Sonuç",
+        "result_size_summary": "Orijinal: {original} → Yeni: {compressed} (%{savings} tasarruf)",
+        "result_images_summary": (
+            "Görseller — İşlenen: {processed} · Değişmeyen: {unchanged} · Atlanan: {skipped}"
+        ),
+        "result_output_file": "Çıktı dosyası: {name}",
+        "result_already_optimized": "Bu dosya zaten optimize, yeni dosya oluşturulmadı.",
+        "show_in_folder_button": "Klasörde göster",
+        "details_title": "Ayrıntılar",
+        "reason_item": "• {reason}: {count}",
+        "reason_dpi_below_target": "Çözünürlük zaten hedef DPI altında veya yakınında, dokunulmadı",
+        "reason_not_smaller": "Yeniden sıkıştırma boyutu küçültmedi, orijinali korundu",
+        "reason_smask_matte": "Şeffaflık maskesi özel kodlanmış, atlandı",
+        "reason_smask_in_data": "Görsel verisi içinde gömülü şeffaflık maskesi var, atlandı",
+        "reason_smask_shared": "Şeffaflık maskesi birden fazla görselce paylaşılıyor, atlandı",
+        "reason_smask_unsupported": "Desteklenmeyen şeffaflık maskesi biçimi, atlandı",
+        "reason_mask": "Keskin veya renk anahtarlı maske içeriyor, atlandı",
+        "reason_imagemask": "Damga maskesi (ImageMask), atlandı",
+        "reason_1bit": "1-bit siyah-beyaz görsel, atlandı",
+        "reason_jbig2": "JBIG2 sıkıştırmalı görsel, atlandı",
+        "reason_ccitt": "CCITT faks sıkıştırmalı görsel, atlandı",
+        "reason_unsupported_filter": "Desteklenmeyen görsel filtresi (JPX/JPEG2000 vb.), atlandı",
+        "reason_indexed": "Paletli (Indexed) renk uzayı, atlandı",
+        "reason_cmyk": "CMYK baskı renk uzayı, atlandı",
+        "reason_unknown_colorspace": "Desteklenmeyen renk uzayı, atlandı",
+        "reason_decode_array": "Özel renk dönüşüm dizisi (Decode) içeriyor, atlandı",
+        "reason_unsupported_bit_depth": "8-bit dışındaki renk derinliği, atlandı",
+        "reason_invalid_image": "Geçersiz görsel üst verisi, atlandı",
+        "reason_invalid_dimensions": "Geçersiz veya aşırı büyük görsel boyutu, atlandı",
+        "reason_placement_unknown": "Sayfa içi yerleşim boyutu hesaplanamadı, atlandı",
+        "reason_decode_error": "Görsel verisi okunamadı, atlandı",
+        "reason_unknown": "Diğer neden ({code})",
         "error_not_pdf": "Yalnızca PDF dosyaları destekleniyor.",
         "error_not_found": "Dosya bulunamadı: {name}",
-        "error_access": "Dosya okunamıyor. İzinleri kontrol edin veya dosyayı kullanan "
-        "programları kapatın: {name}",
+        "error_access": (
+            "Dosya okunamıyor. İzinleri kontrol edin veya dosyayı kullanan "
+            "programları kapatın: {name}"
+        ),
         "error_encrypted": "Bu PDF parola korumalı: {name}",
         "error_corrupted": "Bu dosya geçerli bir PDF değil veya bozuk: {name}",
+        "error_write": (
+            "Çıktı dosyası yazılamadı ({name}). Klasörde yazma izni olduğundan ve "
+            "yeterli disk alanı bulunduğundan emin olun veya 'Klasörü değiştir…' ile "
+            "başka bir klasör seçin."
+        ),
         "error_unexpected": "Dosya okunurken beklenmeyen bir hata oluştu: {name}",
+        "error_unexpected_general": "Beklenmeyen bir hata oluştu.",
+        "error_details_title": "Hata ayrıntısı",
+        "copy_error_button": "Panoya kopyala",
+        "copied_error_button": "Kopyalandı",
     },
 }
 
@@ -56,6 +175,11 @@ def set_language(language_code: str) -> None:
     _current_language = short_code if short_code in _STRINGS else DEFAULT_LANGUAGE
 
 
+def get_language() -> str:
+    """Return the currently active two-letter language code."""
+    return _current_language
+
+
 def get(key: str, **kwargs: object) -> str:
     """Return the localized text for ``key``, formatted with ``kwargs``.
 
@@ -64,3 +188,11 @@ def get(key: str, **kwargs: object) -> str:
     table = _STRINGS[_current_language]
     template = table.get(key) or _STRINGS[DEFAULT_LANGUAGE][key]
     return template.format(**kwargs) if kwargs else template
+
+
+def format_reason(reason_code: str) -> str:
+    """Return a user-friendly localized explanation for a skip/unchanged reason code."""
+    key = f"reason_{reason_code}"
+    if key in _STRINGS[DEFAULT_LANGUAGE]:
+        return get(key)
+    return get("reason_unknown", code=reason_code)

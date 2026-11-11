@@ -26,6 +26,7 @@ htmlcov/
 # PyInstaller
 *.spec
 *.manifest
+*.exe
 
 # Developer scratch outputs
 out/
