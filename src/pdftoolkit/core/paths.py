@@ -6,6 +6,7 @@ from pathlib import Path
 from pdftoolkit.core.errors import PdfWriteError
 
 PDF_SUFFIX = ".pdf"
+MERGED_TAG = "merged"
 MAX_NUMBERED_CANDIDATES = 10_000
 WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -36,6 +37,19 @@ def default_output_path(source: Path, tag: str) -> Path:
         tag: Operation tag such as ``"compressed"``.
     """
     return source.with_name(f"{source.stem}_{tag}{PDF_SUFFIX}")
+
+
+def default_merged_output_path(first_source: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<first_stem>_merged.pdf`` in ``output_dir`` or next to ``first_source``.
+
+    Args:
+        first_source: The first input PDF file whose stem is used for naming.
+        output_dir: Optional target folder; defaults to ``first_source.parent``.
+    """
+    default_path = default_output_path(Path(first_source), MERGED_TAG)
+    if output_dir is None:
+        return default_path
+    return Path(output_dir) / default_path.name
 
 
 def _candidates(desired: Path) -> Iterator[Path]:

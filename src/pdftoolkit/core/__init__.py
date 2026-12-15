@@ -5,12 +5,14 @@ from pdftoolkit.core.errors import (
     CancelledError,
     CorruptedPdfError,
     EncryptedPdfError,
+    InsufficientFilesError,
     PdfAccessError,
     PdfNotFoundError,
     PdfToolkitError,
     PdfWriteError,
 )
 from pdftoolkit.core.info import PdfInfo, get_pdf_info
+from pdftoolkit.core.merge import MergeResult, merge_pdfs
 from pdftoolkit.core.placement import (
     ImagePlacement,
     collect_image_placements,
@@ -27,6 +29,8 @@ __all__ = [
     "CorruptedPdfError",
     "EncryptedPdfError",
     "ImagePlacement",
+    "InsufficientFilesError",
+    "MergeResult",
     "PdfAccessError",
     "PdfInfo",
     "PdfNotFoundError",
@@ -38,5 +42,6 @@ __all__ = [
     "ctm_actual_dpi",
     "ctm_placed_size_points",
     "get_pdf_info",
+    "merge_pdfs",
     "multiply_ctm",
 ]

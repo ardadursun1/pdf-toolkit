@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from pdftoolkit.core.paths import default_output_path, next_available_path, reserve_output_path
+from pdftoolkit.core.paths import (
+    default_merged_output_path,
+    default_output_path,
+    next_available_path,
+    reserve_output_path,
+)
 
 
 def test_default_output_path_adds_tag(tmp_path: Path) -> None:
@@ -91,3 +96,11 @@ def test_hardlink_source_equals_output_writes_compressed_copy_without_touching_o
     assert hashlib.sha256(alias.read_bytes()).hexdigest() == before_hash
     assert result.output_path == tmp_path / "report_compressed.pdf"
     assert result.output_path is not None and result.output_path.is_file()
+
+
+def test_default_merged_output_path_uses_first_source_dir_or_custom_dir(tmp_path: Path) -> None:
+    first = tmp_path / "Chapter 1.PDF"
+    custom_dir = tmp_path / "exports"
+
+    assert default_merged_output_path(first) == tmp_path / "Chapter 1_merged.pdf"
+    assert default_merged_output_path(first, custom_dir) == custom_dir / "Chapter 1_merged.pdf"

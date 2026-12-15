@@ -55,3 +55,11 @@ class CancelledError(PdfToolkitError):
 
     def __init__(self, path: Path) -> None:
         super().__init__(path, "Operation cancelled")
+
+
+class InsufficientFilesError(PdfToolkitError):
+    """Fewer input files were provided than the operation requires (e.g. merge needs >= 2)."""
+
+    def __init__(self, path: Path = Path(), min_files: int = 2) -> None:
+        super().__init__(path, f"At least {min_files} PDF files are required")
+        self.min_files = min_files
