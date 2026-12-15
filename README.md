@@ -1,39 +1,127 @@
 # PDF Toolkit
 
-A free, open-source desktop PDF toolkit for Windows and macOS.
+A free, open-source desktop PDF compression app for Windows and macOS — built with Python, PySide6 (Qt), pikepdf, Pillow, and pypdfium2, with **no AGPL dependencies**.
 
-## Features
+![PDF Toolkit desktop window compressing a PDF](docs/screenshots/sample.png)
 
-- **Compress PDFs** (`pdftoolkit.core.compress`): Downsamples and re-encodes raster images (`DeviceRGB`, `DeviceGray`, and `ICCBased` with `N=1` or `N=3`) using three presets (`LOW`: 200 DPI / Q85, `MEDIUM`: 150 DPI / Q75, `HIGH`: 100 DPI / Q60) based on actual on-page CTM placement dimensions. Supports soft-masked (`/SMask`) transparency using premultiplied-alpha LANCZOS resampling while preserving text and vector content.
-- **Planned**: Merge, split, delete, reorder and rotate pages; full desktop UI.
+## Features (v0.1.0)
 
-Built with Python, PySide6 (Qt), pikepdf, Pillow and pypdfium2. No AGPL dependencies.
+- **Placement-Aware Image Compression**: Parses page and nested Form XObject content-stream transformation matrices (`q`/`Q`, `cm`, Form `/Matrix`, rotated/skewed placements, `/UserUnit`) to compute the true on-page DPI of every raster image. When an image is reused at multiple sizes, the lowest effective DPI (`ref_dpi`) governs downsampling so no placement drops below your target DPI.
+- **Three Balanced Presets**:
+  - **Low** (`200 DPI`, JPEG quality `85`) — high visual fidelity, modest reduction
+  - **Medium** (`150 DPI`, JPEG quality `75`) — balanced quality and file size *(default)*
+  - **High** (`100 DPI`, JPEG quality `60`) — smallest file size
+- **Sharp Text, Vectors & Transparency**: Text and vector paths are never rasterized. Supports `DeviceRGB`, `DeviceGray`, and `ICCBased` (`N=1` and `N=3`, preserving the original PDF color profile), plus 8-bit soft-masked (`/SMask`) transparency downsampled in premultiplied-alpha space (`RGBa` / `La` LANCZOS) to prevent dark or bright edge halos.
+- **Safe, Non-Destructive File Handling**: Never modifies or overwrites your original file. Writes atomically via a temporary file to `<name>_compressed.pdf` (or `<name>_compressed (1).pdf` if taken). If compression would not reduce the file size, no duplicate copy is created.
+- **Document Integrity Warnings**: Detects digital signatures, owner-password permission restrictions, and PDF/A archival metadata (preserving non-object-stream structure for PDF/A-1) and warns clearly in the results panel.
+- **Native Desktop Experience**: Drag-and-drop support, responsive background worker thread with cooperative cancellation, automatic light/dark palette adaptation, and English / Turkish UI localization based on system locale.
 
-## Known Limitations
+---
 
-- **Unplaced / dynamic images (`placement_unknown`)**: Effective image DPI is computed from content-stream transformation matrices (`cm` / `Do` in page and nested Form XObject streams). Images whose placement cannot be determined from static page/form content streams are not guessed and are skipped with `placement_unknown`.
-- **Skipped image & mask types**: To prevent visual corruption, the compressor skips and reports:
-  - Soft masks with `/Matte` (`smask_matte`), shared `/SMask` streams referenced by multiple images (`smask_shared`), non-8-bit/chained/decoded soft masks (`smask_unsupported`), and JPX `/SMaskInData` (`smask_in_data`).
-  - Explicit or color-key masks (`/Mask` -> `mask`, `/ImageMask` -> `imagemask`).
-  - `CMYK` (`DeviceCMYK` or `ICCBased` with `N=4` -> `cmyk`), `Indexed` (`indexed`), and other unsupported color spaces (`unknown_colorspace`).
-  - 1-bit monochrome images (`1bit`), `JBIG2Decode` (`jbig2`), `CCITTFaxDecode` (`ccitt`), and images with custom `/Decode` arrays (`decode_array`).
+## Download & Installation (End Users)
+
+Pre-built binaries are published on the [**GitHub Releases**](../../releases) page:
+
+- **Windows (10 / 11 x64)**: Download `PDF-Toolkit-windows-X64.exe` and run it directly — no installation or Python runtime required.
+- **macOS (Apple Silicon / arm64)**: Download `PDF-Toolkit-macos-ARM64.zip`, extract it, and move `PDF-Toolkit.app` to your *Applications* folder (or run it in place).
+
+### Unsigned Application Warnings
+
+Release binaries are built transparently on GitHub Actions and are **not code-signed** with paid Microsoft Authenticode or Apple Developer certificates, so the operating system will show a first-launch warning:
+
+- **Windows SmartScreen** (*"Windows protected your PC"*):
+  1. Click **More info**.
+  2. Click **Run anyway**.
+- **macOS Gatekeeper** (*unidentified developer / app not notarized*):
+  1. In Finder, **Control-click (right-click)** `PDF-Toolkit.app` and select **Open**.
+  2. If macOS still blocks launch, open **System Settings → Privacy & Security**, scroll down to the *Security* section, and click **Open Anyway** next to `PDF-Toolkit.app`.
+
+---
+
+## Platform Status & Known Limitations
+
+### Platform Status
+
+- **Windows**: Verified and tested both locally and on GitHub Actions (`windows-latest`).
+- **macOS (`experimental` — CI-built, untested on physical Mac hardware)**: The macOS `.app` bundle and full automated test suite build and pass on GitHub Actions (`macos-latest`), but the packaged app has not yet been manually tested on physical Mac hardware. Issues and feedback from macOS users are welcome.
+
+### Skipped Image & Mask Formats
+
+To guarantee zero silent visual corruption, unsupported or ambiguous image structures are left untouched and itemized in the **Details** panel:
+
+- **Color spaces**: `CMYK` (`DeviceCMYK` or `ICCBased` with `N=4`), `Indexed` palettes, `Lab`, `CalRGB`, `Separation`, and `DeviceN`.
+- **Bit depths & filters**: 1-bit monochrome images, non-8-bit components (e.g., 16-bit), `JBIG2Decode`, `CCITTFaxDecode`, and `JPXDecode` (JPEG2000).
+- **Complex masks & decode transforms**: Soft masks with `/Matte` pre-blending, `/SMask` streams shared by multiple images, embedded `/SMaskInData`, explicit or color-key `/Mask`, stencil `/ImageMask`, and custom `/Decode` arrays.
+- **Unplaced or non-page usage**: Images without static page/Form `Do` placements (`placement_unknown`) and images referenced inside annotation appearances (`/Annots`), tiling patterns, Type 3 font glyphs, or soft-mask transparency groups (`non_page_usage`).
+
+### Document Integrity Notes
+
+- **Digitally signed PDFs**: Saving a modified PDF invalidates cryptographic byte-range signatures. Your original signed PDF is never modified, and the UI warns that signatures in the compressed copy may be invalid.
+- **Password-protected PDFs**: PDFs requiring a user password to open are rejected with an error. PDFs encrypted with an empty user password (owner-password permission restrictions only) are compressed into an unrestricted copy and flagged with a warning.
+- **PDF/A documents**: PDF/A-1 files are saved without generating PDF 1.5 object streams, and the UI notes that re-encoding images may affect strict PDF/A conformance.
+
+---
+
+## Roadmap (Planned for v0.2+)
+
+- Merge multiple PDFs and split page ranges
+- Visual page thumbnails (`pypdfium2`) with page deletion, reordering, and rotation
+- Target file-size compression mode
+- Batch compression for multiple PDFs at once
+
+---
 
 ## Development
 
-Requires Python 3.11+.
+Requires **Python 3.11+**.
 
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate    macOS: source .venv/bin/activate
+# Windows: .venv\Scripts\activate
+# macOS:   source .venv/bin/activate
+
 pip install -e ".[dev]"
 
-python -m pdftoolkit.main   # run the app
-pytest                      # run tests
-ruff check . && ruff format .
+# Launch the desktop UI
+python -m pdftoolkit.main
+
+# Run tests and linters
+pytest
+ruff check .
+ruff format --check .
 ```
 
-Test fixtures in `tests/fixtures/` are generated by `python tests/fixtures/make_fixtures.py`.
+### Developer & Packaging Scripts
+
+- Inspect image XObjects, color spaces, masks, and computed CTM placements/DPIs:
+  ```bash
+  python scripts/inspect_images.py path/to/document.pdf
+  ```
+- Benchmark all three presets and optionally verify rendered pixel differences:
+  ```bash
+  python scripts/try_compress.py --verify --verify-dpi 150 path/to/document.pdf
+  ```
+- Build a standalone Windows `.exe` or macOS `.app` bundle with PyInstaller:
+  ```bash
+  python scripts/build_exe.py
+  ```
+- Regenerate deterministic copyright-free test fixtures:
+  ```bash
+  python tests/fixtures/make_fixtures.py
+  ```
+
+---
+
+## Türkçe Özet
+
+**PDF Toolkit**, Windows ve macOS için geliştirilen, MIT lisanslı açık kaynaklı bir masaüstü PDF sıkıştırma uygulamasıdır (hiçbir AGPL bağımlılığı içermez).
+
+- **Akıllı sıkıştırma**: Metin ve vektör çizimlerine dokunmadan, yalnızca görsellerin sayfa üzerindeki gerçek yerleşim boyutuna (CTM / DPI) göre yüksek çözünürlüklü görselleri üç ön ayarla (*Düşük* 200 DPI, *Orta* 150 DPI, *Yüksek* 100 DPI) küçültür; şeffaflık (`/SMask`) kenarlarında halo oluşumunu önler.
+- **Güvenli çıktı**: Orijinal dosyayı asla değiştirmez veya üzerine yazmaz (`ad_compressed.pdf` üretir; boyut küçülmüyorsa gereksiz kopya oluşturmaz). Dijital imzalı, sahip parolalı ve PDF/A belgelerde kullanıcıyı açıkça uyarır.
+- **İmzasız uygulama ve platform durumu**: Windows'ta ilk çalıştırmada SmartScreen uyarısı çıkarsa *Ek bilgi → Yine de çalıştır* adımlarını izleyin. macOS `.app` paketi GitHub Actions üzerinde otomatik derlenip test edilmektedir ancak henüz fiziksel bir Mac cihazda doğrulanmamıştır (*deneysel*); Gatekeeper uyarısında uygulamaya *sağ tık → Aç* veya *Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç* iznini kullanabilirsiniz.
+
+---
 
 ## License
 
-[MIT](LICENSE)
+Released under the [MIT License](LICENSE).
