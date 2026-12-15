@@ -57,3 +57,37 @@ def test_reserve_does_not_touch_existing_file(tmp_path: Path) -> None:
 def test_reserve_in_missing_directory_raises_oserror(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         reserve_output_path(tmp_path / "missing" / "a.pdf")
+
+
+@pytest.mark.parametrize("reserved_name", ["NUL", "CON.pdf", "aux.pdf", "COM1.pdf", "lpt9.pdf"])
+def test_reserve_rejects_windows_reserved_device_names(tmp_path: Path, reserved_name: str) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    with pytest.raises(PdfWriteError):
+        reserve_output_path(tmp_path / reserved_name)
+
+
+def test_hardlink_source_equals_output_writes_compressed_copy_without_touching_original(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    import hashlib
+    import os
+    import shutil
+
+    from pdftoolkit.core import CompressionPreset, compress_pdf
+
+    src = tmp_path / "report.pdf"
+    shutil.copy2(fixtures_dir / "image_large_rgb.pdf", src)
+    alias = tmp_path / "report_hardlink.pdf"
+    try:
+        os.link(src, alias)
+    except OSError:
+        pytest.skip("Filesystem does not support hard links")
+
+    before_hash = hashlib.sha256(src.read_bytes()).hexdigest()
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=alias)
+
+    assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
+    assert hashlib.sha256(alias.read_bytes()).hexdigest() == before_hash
+    assert result.output_path == tmp_path / "report_compressed.pdf"
+    assert result.output_path is not None and result.output_path.is_file()

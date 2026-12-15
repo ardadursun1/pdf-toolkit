@@ -1391,3 +1391,133 @@ def test_jpeg_mixed_document_compressed_and_preserves_text_and_vectors(
         assert b"re f" in raw_content
 
     assert_renders_match(render_page_pil(src), render_page_pil(out))
+
+
+# --- Step 3: Document integrity (B3) & collection-stage cancellation (B11) -----------
+
+
+def test_digital_signature_detected_in_compression_result(tmp_path: Path) -> None:
+    src = tmp_path / "signed.pdf"
+    pdf = pikepdf.new()
+    im = _rgb_image_stream(pdf, (1200, 1200), seed=21)
+    sig_value = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Sig,
+            Filter=pikepdf.Name("/Adobe.PPKLite"),
+            SubFilter=pikepdf.Name("/adbe.pkcs7.detached"),
+            ByteRange=[0, 100, 200, 300],
+            Contents=pikepdf.String("placeholder_sig"),
+        )
+    )
+    sig_field = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Annot,
+            Subtype=pikepdf.Name.Widget,
+            FT=pikepdf.Name.Sig,
+            T="Sig1",
+            V=sig_value,
+            Rect=[0, 0, 0, 0],
+        )
+    )
+    _single_page_pdf(
+        pdf,
+        pikepdf.Dictionary(Im0=im),
+        b"q 144 0 0 144 50 50 cm /Im0 Do Q",
+        Annots=pikepdf.Array([sig_field]),
+    )
+    pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([sig_field]), SigFlags=3)
+    pdf.save(src)
+
+    out = tmp_path / "signed_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=out)
+
+    assert result.output_path == out
+    assert result.has_digital_signature is True
+    assert result.encryption_removed is False
+    assert result.is_pdfa is False
+
+
+def test_owner_password_only_pdf_marks_encryption_removed(tmp_path: Path) -> None:
+    src = tmp_path / "owner_restricted.pdf"
+    pdf = pikepdf.new()
+    im = _rgb_image_stream(pdf, (1200, 1200), seed=22)
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=im), b"q 144 0 0 144 50 50 cm /Im0 Do Q")
+    perms = pikepdf.Permissions(extract=False, modify_other=False)
+    pdf.save(src, encryption=pikepdf.Encryption(user="", owner="owner-secret", allow=perms))
+
+    out = tmp_path / "owner_restricted_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert result.output_path == out
+    assert result.encryption_removed is True
+    assert result.has_digital_signature is False
+    with pikepdf.open(out) as out_pdf:
+        assert not out_pdf.is_encrypted
+
+
+def test_pdfa1_metadata_detected_and_preserves_no_object_streams(tmp_path: Path) -> None:
+    src = tmp_path / "archival_pdfa1.pdf"
+    pdf = pikepdf.new()
+    im = _rgb_image_stream(pdf, (1200, 1200), seed=23)
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=im), b"q 144 0 0 144 50 50 cm /Im0 Do Q")
+    xmp = (
+        b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+        b'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">'
+        b"<pdfaid:part>1</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
+        b'</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+    )
+    meta_stream = pdf.make_stream(xmp)
+    meta_stream.Type = pikepdf.Name.Metadata
+    meta_stream.Subtype = pikepdf.Name.XML
+    pdf.Root.Metadata = meta_stream
+    pdf.save(src, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+
+    out = tmp_path / "archival_pdfa1_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=out)
+
+    assert result.output_path == out
+    assert result.is_pdfa is True
+    with pikepdf.open(out) as out_pdf:
+        has_objstm = any(
+            isinstance(obj, pikepdf.Stream) and obj.get("/Type") == pikepdf.Name("/ObjStm")
+            for obj in out_pdf.objects
+        )
+        assert not has_objstm
+
+
+def test_cancellation_during_collect_images_aborts_before_processing(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdftoolkit.core.compress as compress_mod
+
+    process_calls = 0
+    orig_process = compress_mod._process_image
+
+    def spy_process(*args: object, **kwargs: object) -> object:
+        nonlocal process_calls
+        process_calls += 1
+        return orig_process(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(compress_mod, "_process_image", spy_process)
+
+    # First check_cancelled() is right after open_pdf; second/third are inside _collect_images.
+    checks = 0
+
+    def cancel_inside_collect() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks >= 3
+
+    out = tmp_path / "cancelled_in_collect.pdf"
+    with pytest.raises(CancelledError):
+        compress_pdf(
+            fixtures_dir / "image_multipage.pdf",
+            output=out,
+            is_cancelled=cancel_inside_collect,
+        )
+
+    assert process_calls == 0
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []

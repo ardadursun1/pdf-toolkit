@@ -24,6 +24,7 @@ pruning can delete XObjects that Type 3 glyphs inherit from page resources.
 import io
 import logging
 import os
+import re
 import tempfile
 import time
 import zlib
@@ -41,7 +42,11 @@ from pdftoolkit.core.errors import (
     PdfAccessError,
     PdfWriteError,
 )
-from pdftoolkit.core.paths import default_output_path, reserve_output_path
+from pdftoolkit.core.paths import (
+    default_output_path,
+    is_reserved_windows_name,
+    reserve_output_path,
+)
 from pdftoolkit.core.placement import (
     ImagePlacement,
     collect_image_placements,
@@ -73,6 +78,12 @@ FLATE_CHUNK_BYTES = 1_048_576
 MODE_COMPONENTS: dict[str, int] = {"RGB": 3, "L": 1}
 # 5 attempts total (4 sleeps: 50ms, 100ms, 200ms, 400ms) for transient Windows file locks.
 PERMISSION_RETRY_DELAYS_SEC = (0.05, 0.1, 0.2, 0.4)
+MAX_SIGNATURE_TREE_DEPTH = 32
+MAX_XMP_SCAN_BYTES = 1_048_576
+_PDFA_PART_RE = re.compile(
+    rb"""(?:<pdfaid:part\b[^>]*>\s*(\d+)\s*</pdfaid:part>|\bpdfaid:part\s*=\s*["']\s*(\d+)\s*["'])""",
+    re.IGNORECASE,
+)
 
 
 class CompressionPreset(Enum):
@@ -113,6 +124,10 @@ class CompressionResult:
             ``"non_page_usage"``, ``"invalid_dimensions"``, ``"decode_error"``).
         unchanged_reasons: Counts of unchanged images keyed by reason
             (``"dpi_below_target"``, ``"not_smaller"``).
+        has_digital_signature: ``True`` if the source PDF contains a digital signature.
+        encryption_removed: ``True`` if the source PDF had owner-password encryption
+            (empty user password) that is not preserved in the output copy.
+        is_pdfa: ``True`` if XMP metadata declares a PDF/A conformance part.
     """
 
     source_path: Path
@@ -125,6 +140,9 @@ class CompressionResult:
     already_optimized: bool
     skip_reasons: dict[str, int] = field(default_factory=dict)
     unchanged_reasons: dict[str, int] = field(default_factory=dict)
+    has_digital_signature: bool = False
+    encryption_removed: bool = False
+    is_pdfa: bool = False
 
     @property
     def savings_percent(self) -> float:
@@ -176,6 +194,11 @@ def _resolve_desired_output(source_path: Path, output: Path | str | None) -> Pat
     if output is None:
         return default_output_path(source_path, OUTPUT_TAG)
     candidate = Path(output)
+    try:
+        if candidate.exists() and os.path.samefile(source_path, candidate):
+            return default_output_path(source_path, OUTPUT_TAG)
+    except OSError:
+        pass
     try:
         if candidate.resolve() == source_path.resolve():
             return default_output_path(source_path, OUTPUT_TAG)
@@ -241,7 +264,12 @@ def compress_pdf(
             # Create and verify writable temp file BEFORE processing any images.
             temp_path = _create_temp_file(desired_output)
             try:
-                targets = _collect_images(pdf)
+                encryption_removed = bool(pdf.is_encrypted)
+                has_digital_signature = _has_digital_signature(pdf)
+                pdfa_part = _detect_pdfa_part(pdf)
+                is_pdfa = pdfa_part is not None
+
+                targets = _collect_images(pdf, check_cancelled=check_cancelled)
                 total_steps = len(targets) + 1  # +1 for saving
                 report(0, total_steps)
 
@@ -258,7 +286,12 @@ def compress_pdf(
                 del targets
 
                 check_cancelled()
-                _save(pdf, temp_path, desired_output)
+                _save(
+                    pdf,
+                    temp_path,
+                    desired_output,
+                    preserve_object_streams=(pdfa_part == 1),
+                )
             except pikepdf.PdfError as exc:
                 raise CorruptedPdfError(source_path) from exc
 
@@ -276,6 +309,9 @@ def compress_pdf(
                 already_optimized=True,
                 skip_reasons=dict(counters.skip_reasons),
                 unchanged_reasons=dict(counters.unchanged_reasons),
+                has_digital_signature=has_digital_signature,
+                encryption_removed=encryption_removed,
+                is_pdfa=is_pdfa,
             )
 
         check_cancelled()
@@ -293,22 +329,115 @@ def compress_pdf(
             already_optimized=False,
             skip_reasons=dict(counters.skip_reasons),
             unchanged_reasons=dict(counters.unchanged_reasons),
+            has_digital_signature=has_digital_signature,
+            encryption_removed=encryption_removed,
+            is_pdfa=is_pdfa,
         )
     finally:
         if temp_path is not None:
             _remove_file(temp_path)
 
 
+# --- document integrity inspection -----------------------------------------------
+
+
+def _is_signature_dict(obj: pikepdf.Object | None) -> bool:
+    if not isinstance(obj, pikepdf.Dictionary):
+        return False
+    if (
+        obj.get("/FT") == pikepdf.Name.Sig
+        or obj.get("/Type") == pikepdf.Name.Sig
+        or "/ByteRange" in obj
+    ):
+        return True
+    val = obj.get("/V")
+    return isinstance(val, pikepdf.Dictionary) and (
+        val.get("/Type") == pikepdf.Name.Sig or "/ByteRange" in val
+    )
+
+
+def _scan_signature_nodes(
+    nodes: pikepdf.Object | None,
+    visited: set[tuple[int, int]],
+    depth: int = 0,
+) -> bool:
+    if depth > MAX_SIGNATURE_TREE_DEPTH or not isinstance(nodes, pikepdf.Array):
+        return False
+    for node in nodes:
+        if not isinstance(node, pikepdf.Dictionary):
+            continue
+        key = node.objgen
+        if key != (0, 0):
+            if key in visited:
+                continue
+            visited.add(key)
+        if _is_signature_dict(node):
+            return True
+        if _scan_signature_nodes(node.get("/Kids"), visited, depth + 1):
+            return True
+    return False
+
+
+def _has_digital_signature(pdf: pikepdf.Pdf) -> bool:
+    """Return ``True`` if AcroForm fields or page annotations contain a digital signature."""
+    visited: set[tuple[int, int]] = set()
+    root = pdf.Root
+    if isinstance(root, pikepdf.Dictionary):
+        acroform = root.get("/AcroForm")
+        if isinstance(acroform, pikepdf.Dictionary) and _scan_signature_nodes(
+            acroform.get("/Fields"), visited
+        ):
+            return True
+        perms = root.get("/Perms")
+        if isinstance(perms, pikepdf.Dictionary) and any(
+            _is_signature_dict(perm_entry) for _, perm_entry in perms.items()
+        ):
+            return True
+    return any(_scan_signature_nodes(page.obj.get("/Annots"), visited) for page in pdf.pages)
+
+
+def _detect_pdfa_part(pdf: pikepdf.Pdf) -> int | None:
+    """Return the declared ``pdfaid:part`` integer from ``/Root /Metadata``, or ``None``."""
+    root = pdf.Root
+    if not isinstance(root, pikepdf.Dictionary):
+        return None
+    metadata = root.get("/Metadata")
+    if not isinstance(metadata, pikepdf.Stream):
+        return None
+    try:
+        raw_xmp = bytes(metadata.read_bytes())[:MAX_XMP_SCAN_BYTES]
+    except pikepdf.PdfError:
+        return None
+    match = _PDFA_PART_RE.search(raw_xmp)
+    if match is None:
+        return None
+    part_bytes = match.group(1) or match.group(2)
+    try:
+        return int(part_bytes)
+    except (TypeError, ValueError):
+        return None
+
+
 # --- image discovery -------------------------------------------------------------
 
 
-def _collect_images(pdf: pikepdf.Pdf) -> list[_ImageTarget]:
+def _collect_images(
+    pdf: pikepdf.Pdf,
+    check_cancelled: Callable[[], None] | None = None,
+) -> list[_ImageTarget]:
     """Return each unique image XObject once, paired with all of its CTM placements."""
+    if check_cancelled is not None:
+        check_cancelled()
     placements_by_objgen = collect_image_placements(pdf)
     targets: dict[tuple[int, int], _ImageTarget] = {}
     for page in pdf.pages:
+        if check_cancelled is not None:
+            check_cancelled()
         resources = inherited_page_value(page.obj, "/Resources")
         _collect_from_resources(resources, placements_by_objgen, targets, visited_forms=set())
+
+    if check_cancelled is not None:
+        check_cancelled()
 
     # Detect SMask objects referenced by more than one image XObject.
     smask_ref_counts: dict[tuple[int, int], int] = {}
@@ -324,6 +453,8 @@ def _collect_images(pdf: pikepdf.Pdf) -> list[_ImageTarget]:
             target.smask_shared = True
 
     non_page_objgens = collect_non_page_image_objgens(pdf)
+    if check_cancelled is not None:
+        check_cancelled()
     for key, target in targets.items():
         target.non_page_usage = key in non_page_objgens
 
@@ -717,6 +848,8 @@ def _file_size(path: Path, report_as: Path | None = None) -> int:
 
 def _create_temp_file(desired_output: Path) -> Path:
     """Create a temp file next to the output so the final move is atomic (same volume)."""
+    if is_reserved_windows_name(desired_output):
+        raise PdfWriteError(desired_output)
     try:
         handle, name = tempfile.mkstemp(
             prefix=f".{desired_output.stem}.", suffix=".tmp", dir=desired_output.parent
@@ -727,12 +860,23 @@ def _create_temp_file(desired_output: Path) -> Path:
     return Path(name)
 
 
-def _save(pdf: pikepdf.Pdf, temp_path: Path, desired_output: Path) -> None:
+def _save(
+    pdf: pikepdf.Pdf,
+    temp_path: Path,
+    desired_output: Path,
+    *,
+    preserve_object_streams: bool = False,
+) -> None:
+    object_stream_mode = (
+        pikepdf.ObjectStreamMode.preserve
+        if preserve_object_streams
+        else pikepdf.ObjectStreamMode.generate
+    )
     try:
         pdf.save(
             temp_path,
             compress_streams=True,
-            object_stream_mode=pikepdf.ObjectStreamMode.generate,
+            object_stream_mode=object_stream_mode,
         )
     except OSError as exc:
         raise PdfWriteError(desired_output) from exc

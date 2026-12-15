@@ -18,7 +18,6 @@ _STRINGS: dict[str, dict[str, str]] = {
         "file_dialog_title": "Choose a PDF file",
         "file_dialog_filter": "PDF files (*.pdf)",
         "output_folder_dialog_title": "Choose output folder",
-        "file_summary": "{name} — {size}",
         "file_info_summary": "{name} — {pages} pages · {size}",
         "single_file_notice": "Only one file is supported at a time; the first PDF was selected.",
         "preset_group_title": "Compression Level",
@@ -43,6 +42,20 @@ _STRINGS: dict[str, dict[str, str]] = {
         "result_output_file": "Output file: {name}",
         "result_already_optimized": "This file is already optimized; no new file was created.",
         "show_in_folder_button": "Show in folder",
+        "warnings_title": "Warnings",
+        "warning_item": "⚠ {warning}",
+        "warning_digital_signature": (
+            "This PDF contains a digital signature. The signature in the compressed copy "
+            "may be invalid; your original file was kept untouched."
+        ),
+        "warning_encryption_removed": (
+            "Permission restrictions (owner password) from the original PDF were removed "
+            "in the compressed copy."
+        ),
+        "warning_pdfa": (
+            "This document uses an archival format (PDF/A); strict PDF/A compliance "
+            "may be affected by compression."
+        ),
         "details_title": "Details",
         "reason_item": "• {reason}: {count}",
         "reason_dpi_below_target": "Resolution is already at or below target DPI, kept as-is",
@@ -65,6 +78,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "reason_invalid_image": "Invalid image metadata, skipped",
         "reason_invalid_dimensions": "Invalid or excessively large image dimensions, skipped",
         "reason_placement_unknown": "On-page placement size could not be determined, skipped",
+        "reason_non_page_usage": ("Used in annotations, patterns, or custom font glyphs, skipped"),
         "reason_decode_error": "Image data could not be decoded, skipped",
         "reason_unknown": "Other reason ({code})",
         "error_not_pdf": "Only PDF files are supported.",
@@ -91,7 +105,6 @@ _STRINGS: dict[str, dict[str, str]] = {
         "file_dialog_title": "Bir PDF dosyası seçin",
         "file_dialog_filter": "PDF dosyaları (*.pdf)",
         "output_folder_dialog_title": "Çıktı klasörünü seçin",
-        "file_summary": "{name} — {size}",
         "file_info_summary": "{name} — {pages} sayfa · {size}",
         "single_file_notice": "Tek seferde yalnızca bir dosya destekleniyor; ilk PDF seçildi.",
         "preset_group_title": "Sıkıştırma Seviyesi",
@@ -116,6 +129,20 @@ _STRINGS: dict[str, dict[str, str]] = {
         "result_output_file": "Çıktı dosyası: {name}",
         "result_already_optimized": "Bu dosya zaten optimize, yeni dosya oluşturulmadı.",
         "show_in_folder_button": "Klasörde göster",
+        "warnings_title": "Uyarılar",
+        "warning_item": "⚠ {warning}",
+        "warning_digital_signature": (
+            "Bu PDF dijital imza içeriyor. Sıkıştırılmış kopyadaki dijital imza geçersiz "
+            "olabilir; orijinal dosyanız korundu."
+        ),
+        "warning_encryption_removed": (
+            "Orijinal belgedeki izin kısıtlamaları (sahip parolası) sıkıştırılmış kopyada "
+            "kaldırıldı."
+        ),
+        "warning_pdfa": (
+            "Bu belge arşiv biçimindedir (PDF/A); sıkıştırma işlemi PDF/A uyumluluğunu "
+            "etkileyebilir."
+        ),
         "details_title": "Ayrıntılar",
         "reason_item": "• {reason}: {count}",
         "reason_dpi_below_target": "Çözünürlük zaten hedef DPI altında veya yakınında, dokunulmadı",
@@ -138,6 +165,9 @@ _STRINGS: dict[str, dict[str, str]] = {
         "reason_invalid_image": "Geçersiz görsel üst verisi, atlandı",
         "reason_invalid_dimensions": "Geçersiz veya aşırı büyük görsel boyutu, atlandı",
         "reason_placement_unknown": "Sayfa içi yerleşim boyutu hesaplanamadı, atlandı",
+        "reason_non_page_usage": (
+            "Açıklama, desen veya özel yazı tipi glifinde kullanılıyor, atlandı"
+        ),
         "reason_decode_error": "Görsel verisi okunamadı, atlandı",
         "reason_unknown": "Diğer neden ({code})",
         "error_not_pdf": "Yalnızca PDF dosyaları destekleniyor.",
@@ -186,8 +216,10 @@ def get(key: str, **kwargs: object) -> str:
     Falls back to English if the key is missing in the current language.
     """
     table = _STRINGS[_current_language]
-    template = table.get(key) or _STRINGS[DEFAULT_LANGUAGE][key]
-    return template.format(**kwargs) if kwargs else template
+    value = table.get(key)
+    if value is None:
+        value = _STRINGS[DEFAULT_LANGUAGE][key]
+    return value.format(**kwargs) if kwargs else value
 
 
 def format_reason(reason_code: str) -> str:

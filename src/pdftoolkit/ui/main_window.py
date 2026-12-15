@@ -67,6 +67,13 @@ QGroupBox::title {
 #resultHeadlineLabel {
     font-weight: 600;
 }
+#warningsBox {
+    background-color: palette(alternate-base);
+    color: palette(window-text);
+    border: 1px solid palette(highlight);
+    border-radius: 6px;
+    padding: 6px 10px;
+}
 #detailsBox {
     background-color: palette(alternate-base);
     border: 1px solid palette(mid);
@@ -197,6 +204,18 @@ class MainWindow(QMainWindow):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
 
+        self._warnings_title_label = QLabel(strings.get("warnings_title"))
+        warnings_font = self._warnings_title_label.font()
+        warnings_font.setBold(True)
+        self._warnings_title_label.setFont(warnings_font)
+        self._warnings_title_label.setVisible(False)
+
+        self._warnings_label = QLabel()
+        self._warnings_label.setObjectName("warningsBox")
+        self._warnings_label.setWordWrap(True)
+        self._warnings_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._warnings_label.setVisible(False)
+
         self._details_title_label = QLabel(strings.get("details_title"))
         details_font = self._details_title_label.font()
         details_font.setBold(True)
@@ -218,6 +237,8 @@ class MainWindow(QMainWindow):
         result_layout.addWidget(self._result_headline_label)
         result_layout.addWidget(self._result_size_label)
         result_layout.addWidget(self._result_images_label)
+        result_layout.addWidget(self._warnings_title_label)
+        result_layout.addWidget(self._warnings_label)
         result_layout.addWidget(self._details_title_label)
         result_layout.addWidget(self._details_label)
         result_layout.addLayout(result_button_row)
@@ -298,6 +319,11 @@ class MainWindow(QMainWindow):
         return self._result_group
 
     @property
+    def warnings_label(self) -> QLabel:
+        """Label displaying document integrity warnings inside the result panel."""
+        return self._warnings_label
+
+    @property
     def error_group(self) -> QGroupBox:
         """Group box displaying copyable unexpected error details."""
         return self._error_group
@@ -347,7 +373,7 @@ class MainWindow(QMainWindow):
         pdf_path = Path(path)
         self._clear_feedback_panels()
 
-        if pdf_path.suffix.lower() != ".pdf":
+        if pdf_path.is_dir() or pdf_path.suffix.lower() != ".pdf":
             self._reset_loaded_pdf()
             self._drop_area.show_status(strings.get("error_not_pdf"), is_error=True)
             return
@@ -531,6 +557,9 @@ class MainWindow(QMainWindow):
     def _clear_feedback_panels(self) -> None:
         self._last_result = None
         self._result_group.setVisible(False)
+        self._warnings_title_label.setVisible(False)
+        self._warnings_label.setVisible(False)
+        self._warnings_label.clear()
         self._details_title_label.setVisible(False)
         self._details_label.setVisible(False)
         self._details_label.clear()
@@ -565,6 +594,29 @@ class MainWindow(QMainWindow):
                 skipped=result.images_skipped,
             )
         )
+
+        warning_lines: list[str] = []
+        if not result.already_optimized:
+            if result.has_digital_signature:
+                warning_lines.append(
+                    strings.get("warning_item", warning=strings.get("warning_digital_signature"))
+                )
+            if result.encryption_removed:
+                warning_lines.append(
+                    strings.get("warning_item", warning=strings.get("warning_encryption_removed"))
+                )
+            if result.is_pdfa:
+                warning_lines.append(
+                    strings.get("warning_item", warning=strings.get("warning_pdfa"))
+                )
+
+        if warning_lines:
+            self._warnings_label.setText("\n".join(warning_lines))
+            self._warnings_title_label.setVisible(True)
+            self._warnings_label.setVisible(True)
+        else:
+            self._warnings_title_label.setVisible(False)
+            self._warnings_label.setVisible(False)
 
         detail_lines: list[str] = []
         for reason_code, count in result.unchanged_reasons.items():

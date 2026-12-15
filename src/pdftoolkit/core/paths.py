@@ -3,8 +3,29 @@
 from collections.abc import Iterator
 from pathlib import Path
 
+from pdftoolkit.core.errors import PdfWriteError
+
 PDF_SUFFIX = ".pdf"
 MAX_NUMBERED_CANDIDATES = 10_000
+WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def is_reserved_windows_name(path: Path) -> bool:
+    """Return ``True`` if ``path`` uses a reserved Windows device name (e.g. ``CON.pdf``)."""
+    name = path.name
+    if not name:
+        return False
+    stem_before_first_dot = name.split(".", 1)[0].rstrip(" ")
+    return stem_before_first_dot.upper() in WINDOWS_RESERVED_NAMES
 
 
 def default_output_path(source: Path, tag: str) -> Path:
@@ -46,10 +67,15 @@ def reserve_output_path(desired: Path) -> Path:
     output (e.g. ``Path.replace``) or delete it on failure.
 
     Raises:
+        PdfWriteError: ``desired`` uses a reserved Windows device name.
         FileExistsError: All numbered candidates are taken.
         OSError: The directory is missing or not writable.
     """
+    if is_reserved_windows_name(desired):
+        raise PdfWriteError(desired)
     for candidate in _candidates(desired):
+        if is_reserved_windows_name(candidate):
+            raise PdfWriteError(candidate)
         try:
             with candidate.open("x"):
                 pass

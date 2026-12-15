@@ -129,7 +129,9 @@ class DropArea(QFrame):
         local_paths = [
             Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()
         ]
-        pdf_paths = [path for path in local_paths if path.suffix.lower() == PDF_SUFFIX]
+        pdf_paths = [
+            path for path in local_paths if path.suffix.lower() == PDF_SUFFIX and not path.is_dir()
+        ]
         event.acceptProposedAction()
         if pdf_paths:
             self.file_selected.emit(pdf_paths[0])

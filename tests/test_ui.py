@@ -114,6 +114,7 @@ def test_strings_reason_codes_localized_in_tr_and_en() -> None:
         "invalid_image",
         "invalid_dimensions",
         "placement_unknown",
+        "non_page_usage",
         "decode_error",
     )
     for lang in ("tr", "en"):
@@ -403,3 +404,80 @@ def test_window_close_while_running_cancels_cleanly_before_closing(
         mock_terminate.assert_not_called()
         assert not window.is_running()
         assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_drop_area_rejects_directory_named_dot_pdf(qapp: QApplication, tmp_path: Path) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    fake_pdf_dir = tmp_path / "FakeFolder.pdf"
+    fake_pdf_dir.mkdir()
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(fake_pdf_dir))])
+    drop_event = QDropEvent(
+        QPointF(10.0, 10.0),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    window.drop_area.dropEvent(drop_event)
+
+    assert window.current_pdf is None
+    assert not window.compress_button.isEnabled()
+    assert window.drop_area.is_error_status()
+    assert window.drop_area.status_text() == strings.get("error_not_pdf")
+
+
+def test_window_result_panel_shows_integrity_warnings_and_non_page_usage_reason(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    for lang in ("tr", "en"):
+        strings.set_language(lang)
+        window = MainWindow()
+        window.show()
+
+        result_with_warnings = CompressionResult(
+            source_path=fixtures_dir / "image_large_rgb.pdf",
+            output_path=tmp_path / "out.pdf",
+            original_size=200_000,
+            compressed_size=90_000,
+            images_processed=1,
+            images_skipped=2,
+            images_unchanged=0,
+            already_optimized=False,
+            skip_reasons={"non_page_usage": 2},
+            has_digital_signature=True,
+            encryption_removed=True,
+            is_pdfa=True,
+        )
+        window._on_worker_finished(result_with_warnings)
+
+        assert window.result_group.isVisible()
+        assert window.warnings_label.isVisible()
+        warnings_text = window.warnings_label.text()
+        assert strings.get("warning_digital_signature") in warnings_text
+        assert strings.get("warning_encryption_removed") in warnings_text
+        assert strings.get("warning_pdfa") in warnings_text
+
+        details_text = window._details_label.text()
+        assert strings.format_reason("non_page_usage") in details_text
+        assert "non_page_usage" not in details_text
+
+        # When already_optimized is True, no output file was created so warnings stay hidden.
+        optimized_result = CompressionResult(
+            source_path=fixtures_dir / "image_large_rgb.pdf",
+            output_path=None,
+            original_size=90_000,
+            compressed_size=90_000,
+            images_processed=0,
+            images_skipped=0,
+            images_unchanged=1,
+            already_optimized=True,
+            has_digital_signature=True,
+            encryption_removed=True,
+            is_pdfa=True,
+        )
+        window._on_worker_finished(optimized_result)
+        assert not window.warnings_label.isVisible()
+        window.close()
