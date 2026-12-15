@@ -1,7 +1,7 @@
 """Developer CLI tool to benchmark PDF compression across all three presets.
 
 Usage:
-    python scripts/try_compress.py [--verify] [--verify-dpi 150] path/to/file.pdf
+    python scripts/try_compress.py [--verify] [--verify-dpi 150] [--out-dir DIR] path/to/file.pdf
 """
 
 import argparse
@@ -96,17 +96,24 @@ def main(argv: list[str] | None = None) -> int:
         default=72.0,
         help="DPI to use when --verify is enabled (default: 72).",
     )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=OUT_DIR,
+        help=f"Directory for compressed benchmark outputs (default: {OUT_DIR}).",
+    )
     parser.add_argument("pdf", type=Path, help="Path to input PDF file")
     args = parser.parse_args(argv)
 
     source_path: Path = args.pdf
+    out_dir: Path = args.out_dir
     try:
         orig_info = get_pdf_info(source_path)
     except PdfToolkitError as exc:
         print(f"Error reading input PDF: {exc}", file=sys.stderr)
         return 1
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     orig_pages: list[Image.Image] = []
     if args.verify and orig_info.page_count > 0:
@@ -131,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     warnings: list[str] = []
 
     for preset in (CompressionPreset.LOW, CompressionPreset.MEDIUM, CompressionPreset.HIGH):
-        desired_out = OUT_DIR / f"{source_path.stem}_{preset.name.lower()}.pdf"
+        desired_out = out_dir / f"{source_path.stem}_{preset.name.lower()}.pdf"
         t0 = time.perf_counter()
         result = compress_pdf(source_path, preset=preset, output=desired_out)
         elapsed = time.perf_counter() - t0
@@ -174,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     sep = "-+-".join("-" * w for w in col_widths)
 
     print(f"\nSource: {source_path} ({orig_info.page_count} pages, {orig_info.file_size:,} B)")
-    print(f"Output directory: {OUT_DIR}\n")
+    print(f"Output directory: {out_dir}\n")
     print(fmt.format(*headers))
     print(sep)
     for row in rows:

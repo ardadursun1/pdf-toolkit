@@ -4,6 +4,7 @@ Run from the repository root:  python tests/fixtures/make_fixtures.py
 The generated files are committed so tests do not depend on this script.
 """
 
+import io
 import math
 from pathlib import Path
 
@@ -322,6 +323,55 @@ def _save_striped_pdf() -> None:
     pdf.save(FIXTURES_DIR / "image_striped.pdf", deterministic_id=True)
 
 
+def _save_jpeg_mixed_pdf() -> None:
+    # Realistic document page: high-DPI DCTDecode (JPEG, Q92) RGB photo/graphic
+    # placed on 4 x 3 inches (288 x 216 pt -> 450 DPI for 1800 x 1350 px),
+    # combined with title/body text and vector graphics (colored header bar & frame).
+    pdf = pikepdf.new()
+    img = _make_sample_rgb_image(1800, 1350, seed=17)
+    jpeg_buf = io.BytesIO()
+    img.save(jpeg_buf, format="JPEG", quality=92)
+
+    stream = pikepdf.Stream(pdf, jpeg_buf.getvalue())
+    stream.Filter = pikepdf.Name.DCTDecode
+    stream.Type = pikepdf.Name.XObject
+    stream.Subtype = pikepdf.Name.Image
+    stream.Width = img.width
+    stream.Height = img.height
+    stream.ColorSpace = pikepdf.Name.DeviceRGB
+    stream.BitsPerComponent = 8
+
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica,
+        )
+    )
+    content = (
+        b"q 0.12 0.34 0.58 rg 72 760 450 36 re f Q\n"
+        b"BT /F1 18 Tf 1 1 1 rg 84 772 Td (Quarterly Report - Mixed JPEG & Vector) Tj ET\n"
+        b"BT /F1 12 Tf 0.15 0.15 0.15 rg 72 725 Td "
+        b"(High-DPI DCTDecode photo alongside sharp vector lines and body text.) Tj ET\n"
+        b"q 288 0 0 216 72 470 cm /Im0 Do Q\n"
+        b"q 1.5 w 0.12 0.34 0.58 RG 70 468 292 220 re S Q\n"
+        b"q 0.85 0.32 0.18 rg 390 520 130 90 re f Q"
+    )
+    page = pikepdf.Page(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Page,
+            MediaBox=A4_MEDIABOX,
+            Resources=pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(F1=font),
+                XObject=pikepdf.Dictionary(Im0=stream),
+            ),
+            Contents=pdf.make_stream(content),
+        )
+    )
+    pdf.pages.append(page)
+    pdf.save(FIXTURES_DIR / "image_jpeg_mixed.pdf", deterministic_id=True)
+
+
 def main() -> None:
     """Write all fixtures into the fixtures directory (deterministic output)."""
     with _make_text_pdf(TEXT_PAGE_COUNT) as pdf:
@@ -346,6 +396,7 @@ def main() -> None:
     _save_shared_image_pdf()
     _save_rotated_ctm_pdf()
     _save_striped_pdf()
+    _save_jpeg_mixed_pdf()
 
 
 if __name__ == "__main__":

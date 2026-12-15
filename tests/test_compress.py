@@ -62,7 +62,7 @@ def test_presets_order_sizes(fixtures_dir: Path, tmp_path: Path) -> None:
     assert high.compressed_size < med.compressed_size < low.compressed_size < low.original_size
 
 
-def test_alpha_image_is_skipped_and_preserved(fixtures_dir: Path, tmp_path: Path) -> None:
+def test_alpha_smask_image_is_compressed_and_preserved(fixtures_dir: Path, tmp_path: Path) -> None:
     # Standard SMask is now compressed while preserving /SMask; /Matte SMask is skipped.
     src = fixtures_dir / "image_alpha.pdf"
     out = tmp_path / "alpha_out.pdf"
@@ -420,7 +420,8 @@ def test_unchanged_reasons_dpi_below_target_and_not_smaller(tmp_path: Path) -> N
 def test_striped_pdf_all_strips_processed_and_render_matches(
     fixtures_dir: Path, tmp_path: Path
 ) -> None:
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     src = fixtures_dir / "image_striped.pdf"
     out = tmp_path / "striped_out.pdf"
@@ -436,12 +437,12 @@ def test_striped_pdf_all_strips_processed_and_render_matches(
 
     orig_render = render_page_pil(src, page_index=0, scale=1.0)
     comp_render = render_page_pil(result.output_path, page_index=0, scale=1.0)
-    mad = mean_absolute_pixel_diff(orig_render, comp_render)
-    assert mad < 12.0
+    assert_renders_match(orig_render, comp_render)
 
 
 def test_rotated_ctm_pdf_compressed_and_render_matches(fixtures_dir: Path, tmp_path: Path) -> None:
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     src = fixtures_dir / "image_rotated_ctm.pdf"
     out = tmp_path / "rotated_out.pdf"
@@ -455,8 +456,7 @@ def test_rotated_ctm_pdf_compressed_and_render_matches(fixtures_dir: Path, tmp_p
 
     orig_render = render_page_pil(src, page_index=0, scale=1.0)
     comp_render = render_page_pil(result.output_path, page_index=0, scale=1.0)
-    mad = mean_absolute_pixel_diff(orig_render, comp_render)
-    assert mad < 12.0
+    assert_renders_match(orig_render, comp_render)
 
 
 def test_small_placed_large_pixel_image_resized_to_target_dpi_times_inches(
@@ -761,7 +761,8 @@ def test_unexpected_error_during_processing_cleans_up_temp_file(
 def test_smask_rgb_small_placement_compressed_and_dimensions_match(
     fixtures_dir: Path, tmp_path: Path
 ) -> None:
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     # 1800x1200 px placed on 3x2 inches (216x144 pt -> 600 DPI).
     # At MEDIUM (150 DPI), output size must be (450, 300) for both main image and SMask.
@@ -785,14 +786,14 @@ def test_smask_rgb_small_placement_compressed_and_dimensions_match(
         assert str(smask.ColorSpace) == "/DeviceGray"
         assert int(smask.BitsPerComponent) == 8
 
-    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
-    assert mad < 12.0
+    assert_renders_match(render_page_pil(src), render_page_pil(out))
 
 
 def test_smask_icc_rgb_preserves_colorspace_and_renders(fixtures_dir: Path, tmp_path: Path) -> None:
     import io
 
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     src = fixtures_dir / "image_smask_icc_rgb.pdf"
     out = tmp_path / "smask_icc_rgb_out.pdf"
@@ -816,12 +817,12 @@ def test_smask_icc_rgb_preserves_colorspace_and_renders(fixtures_dir: Path, tmp_
         jpeg_pil = Image.open(io.BytesIO(im.read_raw_bytes()))
         assert jpeg_pil.info.get("icc_profile") is None
 
-    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
-    assert mad < 12.0
+    assert_renders_match(render_page_pil(src), render_page_pil(out))
 
 
 def test_smask_icc_gray_n1_compressed_and_renders(fixtures_dir: Path, tmp_path: Path) -> None:
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     src = fixtures_dir / "image_smask_icc_gray.pdf"
     out = tmp_path / "smask_icc_gray_out.pdf"
@@ -842,12 +843,12 @@ def test_smask_icc_gray_n1_compressed_and_renders(fixtures_dir: Path, tmp_path: 
         assert (int(im.Width), int(im.Height)) == (450, 300)
         assert (int(im.SMask.Width), int(im.SMask.Height)) == (450, 300)
 
-    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
-    assert mad < 12.0
+    assert_renders_match(render_page_pil(src), render_page_pil(out))
 
 
 def test_smask_halo_prevention_on_feathered_edge(fixtures_dir: Path, tmp_path: Path) -> None:
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     # The fixture has a bright circle (RGB ~248) with a soft feathered edge against
     # completely transparent pixels whose raw RGB is BLACK (0, 0, 0).
@@ -866,11 +867,12 @@ def test_smask_halo_prevention_on_feathered_edge(fixtures_dir: Path, tmp_path: P
     orig_page = render_page_pil(src, page_index=0, scale=2.0).convert("L")
     comp_page = render_page_pil(out, page_index=0, scale=2.0).convert("L")
 
-    mad = mean_absolute_pixel_diff(
+    assert_renders_match(
         render_page_pil(src, page_index=0, scale=1.0),
         render_page_pil(out, page_index=0, scale=1.0),
+        max_roi_mad=2.0,
+        max_block_mad=6.0,
     )
-    assert mad < 4.0
 
     # Image is placed at x=[72, 288] pt, y=[150, 366] pt on a 595x842 pt page.
     # In top-down pixel coordinates at scale=2.0 (1190x1684):
@@ -905,7 +907,8 @@ def test_smask_halo_prevention_on_feathered_edge(fixtures_dir: Path, tmp_path: P
 
 
 def test_smask_different_dimensions_from_main_image(fixtures_dir: Path, tmp_path: Path) -> None:
-    from scripts.try_compress import mean_absolute_pixel_diff, render_page_pil
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
 
     src = fixtures_dir / "image_smask_diff_size.pdf"
     out = tmp_path / "diff_size_out.pdf"
@@ -923,8 +926,7 @@ def test_smask_different_dimensions_from_main_image(fixtures_dir: Path, tmp_path
         assert (int(im.Width), int(im.Height)) == (600, 450)
         assert (int(smask.Width), int(smask.Height)) == (600, 450)
 
-    mad = mean_absolute_pixel_diff(render_page_pil(src), render_page_pil(out))
-    assert mad < 12.0
+    assert_renders_match(render_page_pil(src), render_page_pil(out))
 
 
 def test_shared_smask_between_two_images_skips_both(tmp_path: Path) -> None:
@@ -1318,3 +1320,74 @@ def test_form_with_font_only_resources_inherits_page_xobjects(tmp_path: Path) ->
 
     result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
     assert result.images_processed == 1
+
+
+# --- Step 2: Tightened visual regression & real-world DCTDecode mixed tests ---------
+
+
+def test_render_validator_rejects_vertically_flipped_image(fixtures_dir: Path) -> None:
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match, compute_render_diff
+
+    orig = render_page_pil(fixtures_dir / "image_rotated_ctm.pdf", page_index=0, scale=1.0)
+
+    # 1) Full-page vertical flip must fail with large ROI and block differences.
+    flipped_page = orig.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    with pytest.raises(AssertionError):
+        assert_renders_match(orig, flipped_page)
+
+    # 2) Flipping only the non-white content region in place (the exact case that passed
+    #    the old full-page MAD < 12.0 check with MAD ~ 1.96) must also fail decisively.
+    roi_box = compute_render_diff(orig, orig).roi_box
+    flipped_in_place = orig.copy()
+    flipped_in_place.paste(
+        orig.crop(roi_box).transpose(Image.Transpose.FLIP_TOP_BOTTOM),
+        (roi_box[0], roi_box[1]),
+    )
+    with pytest.raises(AssertionError):
+        assert_renders_match(orig, flipped_in_place)
+
+
+def test_render_validator_rejects_shifted_image(fixtures_dir: Path) -> None:
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
+
+    orig = render_page_pil(fixtures_dir / "image_rotated_ctm.pdf", page_index=0, scale=1.0)
+    shifted = Image.new("RGB", orig.size, (255, 255, 255))
+    shifted.paste(orig, (15, 15))
+
+    with pytest.raises(AssertionError):
+        assert_renders_match(orig, shifted)
+
+
+def test_jpeg_mixed_document_compressed_and_preserves_text_and_vectors(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    from scripts.try_compress import render_page_pil
+    from tests.helpers import assert_renders_match
+
+    # 1800x1350 DCTDecode (Q92) JPEG placed on 4x3 in (288x216 pt -> 450 DPI)
+    # alongside vector rectangles/strokes and text. At MEDIUM (150 DPI), resized to 600x450.
+    src = fixtures_dir / "image_jpeg_mixed.pdf"
+    out = tmp_path / "jpeg_mixed_out.pdf"
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert not result.already_optimized
+    assert result.output_path == out
+    assert result.compressed_size < result.original_size
+    assert result.savings_percent > 50.0
+    assert result.images_processed == 1
+    assert result.images_skipped == 0
+    assert result.images_unchanged == 0
+
+    with pikepdf.open(out) as out_pdf:
+        assert len(out_pdf.pages) == 1
+        im = out_pdf.pages[0].Resources.XObject.Im0
+        assert (int(im.Width), int(im.Height)) == (600, 450)
+        assert str(im.Filter) == "/DCTDecode"
+        raw_content = out_pdf.pages[0].Contents.read_bytes()
+        assert b"Quarterly Report - Mixed JPEG & Vector" in raw_content
+        assert b"re f" in raw_content
+
+    assert_renders_match(render_page_pil(src), render_page_pil(out))

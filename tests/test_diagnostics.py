@@ -78,10 +78,17 @@ def test_inspect_images_cli_output(fixtures_dir: Path, capsys: pytest.CaptureFix
 
 
 def test_try_compress_cli_prints_reason_dicts_and_verify(
-    fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
+    fixtures_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     exit_code = try_compress_main(
-        ["--verify", "--verify-dpi", "150", str(fixtures_dir / "image_alpha.pdf")]
+        [
+            "--verify",
+            "--verify-dpi",
+            "150",
+            "--out-dir",
+            str(tmp_path),
+            str(fixtures_dir / "image_alpha.pdf"),
+        ]
     )
     captured = capsys.readouterr().out
 
