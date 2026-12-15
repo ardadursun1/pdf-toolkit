@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint and Format
+        run: |
+          ruff format --check .
+          ruff check .
+      - name: Test
+        run: pytest
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Build application
+        run: python scripts/build_exe.py --no-copy-root
+
+      - name: Verify and stage Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = "dist/PDF-Toolkit.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Missing Windows executable: $exe"
+          }
+          if ((Get-Item $exe).Length -le 0) {
+            throw "Empty Windows executable: $exe"
+          }
+          Copy-Item $exe "dist/PDF-Toolkit-windows-${{ runner.arch }}.exe"
+
+      - name: Verify and archive macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          BIN="dist/PDF-Toolkit.app/Contents/MacOS/PDF-Toolkit"
+          if [ ! -x "$BIN" ]; then
+            echo "Missing or non-executable macOS binary: $BIN" >&2
+            exit 1
+          fi
+          ZIP="dist/PDF-Toolkit-macos-${{ runner.arch }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/PDF-Toolkit.app "$ZIP"
+          test -s "$ZIP"
+
+      - name: Upload Windows artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-Toolkit-windows-${{ runner.arch }}
+          path: dist/PDF-Toolkit-windows-${{ runner.arch }}.exe
+          if-no-files-found: error
+
+      - name: Upload macOS artifact
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-Toolkit-macos-${{ runner.arch }}
+          path: dist/PDF-Toolkit-macos-${{ runner.arch }}.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: release-assets/*
