@@ -8,12 +8,17 @@ Effective image DPI is determined from the actual on-page placements parsed
 from page and Form XObject content streams (CTM). For each unique image XObject,
 ``ref_dpi`` is the minimum DPI across all placements and both axes so that no
 placement drops below the preset's target DPI. Images whose placement cannot
-be determined from content streams are skipped (``placement_unknown``).
+be determined from content streams are skipped (``placement_unknown``), as are
+images also used by annotations, patterns, Type 3 glyphs or soft-mask groups
+(``non_page_usage``).
 
 Supports ``DeviceRGB``, ``DeviceGray``, and ``ICCBased`` (``N=1`` or ``N=3``,
 preserving the original ``/ColorSpace`` entry), as well as soft-masked
 (``/SMask``) images using premultiplied-alpha LANCZOS resampling to prevent
 dark/bright halos along transparency edges.
+
+Unused resources are deliberately NOT pruned: images are rewritten in place, and
+pruning can delete XObjects that Type 3 glyphs inherit from page resources.
 """
 
 import io
@@ -40,6 +45,7 @@ from pdftoolkit.core.paths import default_output_path, reserve_output_path
 from pdftoolkit.core.placement import (
     ImagePlacement,
     collect_image_placements,
+    collect_non_page_image_objgens,
     compute_ref_dpi,
     inherited_page_value,
 )
@@ -58,6 +64,13 @@ SUPPORTED_COLOR_SPACES: dict[str, str] = {"/DeviceRGB": "RGB", "/DeviceGray": "L
 UNSUPPORTED_FILTERS = frozenset({"/JBIG2Decode", "/CCITTFaxDecode", "/JPXDecode"})
 # Pillow's default decompression-bomb threshold; guards memory against hostile PDFs.
 MAX_IMAGE_PIXELS = 89_478_485
+# Allowed decoded size of a Flate image stream relative to its declared pixel data
+# (headroom covers PNG predictor bytes and harmless trailing garbage).
+FLATE_EXPANSION_FACTOR = 2
+FLATE_SLACK_BYTES = 1_048_576
+FLATE_MIN_LIMIT_BYTES = 4 * 1024 * 1024
+FLATE_CHUNK_BYTES = 1_048_576
+MODE_COMPONENTS: dict[str, int] = {"RGB": 3, "L": 1}
 # 5 attempts total (4 sleeps: 50ms, 100ms, 200ms, 400ms) for transient Windows file locks.
 PERMISSION_RETRY_DELAYS_SEC = (0.05, 0.1, 0.2, 0.4)
 
@@ -96,7 +109,8 @@ class CompressionResult:
             ``"smask_matte"``, ``"smask_in_data"``, ``"smask_unsupported"``,
             ``"smask_shared"``, ``"mask"``, ``"imagemask"``, ``"1bit"``,
             ``"jbig2"``, ``"ccitt"``, ``"indexed"``, ``"cmyk"``,
-            ``"unknown_colorspace"``, ``"decode_array"``, ``"placement_unknown"``).
+            ``"unknown_colorspace"``, ``"decode_array"``, ``"placement_unknown"``,
+            ``"non_page_usage"``, ``"invalid_dimensions"``, ``"decode_error"``).
         unchanged_reasons: Counts of unchanged images keyed by reason
             (``"dpi_below_target"``, ``"not_smaller"``).
     """
@@ -133,6 +147,7 @@ class _ImageTarget:
     stream: pikepdf.Stream
     placements: list[ImagePlacement] = field(default_factory=list)
     smask_shared: bool = False
+    non_page_usage: bool = False
 
 
 @dataclass
@@ -243,7 +258,6 @@ def compress_pdf(
                 del targets
 
                 check_cancelled()
-                pdf.remove_unreferenced_resources()
                 _save(pdf, temp_path, desired_output)
             except pikepdf.PdfError as exc:
                 raise CorruptedPdfError(source_path) from exc
@@ -308,6 +322,10 @@ def _collect_images(pdf: pikepdf.Pdf) -> list[_ImageTarget]:
         smask = target.stream.get("/SMask")
         if isinstance(smask, pikepdf.Stream) and smask_ref_counts.get(smask.objgen, 0) > 1:
             target.smask_shared = True
+
+    non_page_objgens = collect_non_page_image_objgens(pdf)
+    for key, target in targets.items():
+        target.non_page_usage = key in non_page_objgens
 
     return list(targets.values())
 
@@ -483,6 +501,10 @@ def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Ou
         logger.debug("Skipping image %s: %s", stream.objgen, reason)
         return _Outcome.SKIPPED, reason
 
+    if target.non_page_usage:
+        logger.debug("Skipping image %s: non_page_usage", stream.objgen)
+        return _Outcome.SKIPPED, "non_page_usage"
+
     ref_dpi = compute_ref_dpi(target.placements)
     if ref_dpi is None or ref_dpi <= 0:
         logger.debug("Skipping image %s: placement_unknown", stream.objgen)
@@ -502,12 +524,19 @@ def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Ou
         assert isinstance(smask, pikepdf.Stream)
         return _process_smask_image(stream, smask, mode, (width, height), new_size, preset)
 
+    if _flate_payload_too_large(stream, width * height * MODE_COMPONENTS[mode]):
+        logger.debug("Skipping image %s: Flate payload too large", stream.objgen)
+        return _Outcome.SKIPPED, "decode_error"
+
     try:
         image = pikepdf.PdfImage(stream).as_pil_image(apply_mask=False)
+        if _actual_dimensions_invalid(image, (width, height)):
+            logger.debug("Skipping image %s: decoded size %s", stream.objgen, image.size)
+            return _Outcome.SKIPPED, "invalid_dimensions"
         if image.mode != mode:
             image = image.convert(mode)
         encoded = _encode_jpeg(image.resize(new_size, Image.Resampling.LANCZOS), preset)
-    except (pikepdf.PikepdfError, OSError, ValueError, Image.DecompressionBombError) as exc:
+    except _DECODE_ERRORS as exc:
         logger.debug("Skipping image %s: cannot decode (%s)", stream.objgen, exc)
         return _Outcome.SKIPPED, "decode_error"
 
@@ -527,11 +556,24 @@ def _process_smask_image(
     preset: CompressionPreset,
 ) -> tuple[_Outcome, str | None]:
     """Downsample a base image and its soft mask together in premultiplied alpha space."""
+    mask_size = (int(smask.Width), int(smask.Height))
+    if _flate_payload_too_large(
+        stream, orig_size[0] * orig_size[1] * MODE_COMPONENTS[mode]
+    ) or _flate_payload_too_large(smask, mask_size[0] * mask_size[1]):
+        logger.debug("Skipping SMask image %s: Flate payload too large", stream.objgen)
+        return _Outcome.SKIPPED, "decode_error"
+
     try:
         main_img = pikepdf.PdfImage(stream).as_pil_image(apply_mask=False)
+        if _actual_dimensions_invalid(main_img, orig_size):
+            logger.debug("Skipping SMask image %s: decoded size %s", stream.objgen, main_img.size)
+            return _Outcome.SKIPPED, "invalid_dimensions"
+        mask_img = pikepdf.PdfImage(smask).as_pil_image(apply_mask=False)
+        if _actual_dimensions_invalid(mask_img, mask_size):
+            logger.debug("Skipping SMask image %s: mask size %s", stream.objgen, mask_img.size)
+            return _Outcome.SKIPPED, "invalid_dimensions"
         if main_img.mode != mode:
             main_img = main_img.convert(mode)
-        mask_img = pikepdf.PdfImage(smask).as_pil_image(apply_mask=False)
         if mask_img.mode != "L":
             mask_img = mask_img.convert("L")
         if mask_img.size != orig_size:
@@ -540,7 +582,7 @@ def _process_smask_image(
         color_out, alpha_out = _resize_premultiplied(main_img, mask_img, mode, new_size)
         encoded_main = _encode_jpeg(color_out, preset)
         encoded_mask = zlib.compress(alpha_out.tobytes(), level=9)
-    except (pikepdf.PikepdfError, OSError, ValueError, Image.DecompressionBombError) as exc:
+    except _DECODE_ERRORS as exc:
         logger.debug("Skipping SMask image %s: cannot decode (%s)", stream.objgen, exc)
         return _Outcome.SKIPPED, "decode_error"
 
@@ -552,6 +594,47 @@ def _process_smask_image(
     _replace_image_data(stream, encoded_main, new_size)
     _replace_smask_data(smask, encoded_mask, new_size)
     return _Outcome.PROCESSED, None
+
+
+_DECODE_ERRORS = (
+    pikepdf.PikepdfError,
+    OSError,
+    ValueError,
+    Image.DecompressionBombError,
+    MemoryError,
+)
+
+
+def _flate_payload_too_large(stream: pikepdf.Stream, expected_bytes: int) -> bool:
+    """Return ``True`` if a Flate-only stream inflates far beyond its declared pixel data.
+
+    Decompression is streamed in bounded chunks that are discarded, so a hostile
+    stream cannot exhaust memory here. Corrupt zlib data also returns ``True``
+    (the image is skipped, not guessed).
+    """
+    if _filter_names(stream) != ["/FlateDecode"]:
+        return False
+    limit = max(expected_bytes * FLATE_EXPANSION_FACTOR + FLATE_SLACK_BYTES, FLATE_MIN_LIMIT_BYTES)
+    decompressor = zlib.decompressobj()
+    pending = stream.read_raw_bytes()
+    total = 0
+    try:
+        while True:
+            total += len(decompressor.decompress(pending, FLATE_CHUNK_BYTES))
+            if total > limit:
+                return True
+            pending = decompressor.unconsumed_tail
+            if not pending:
+                break
+        total += len(decompressor.flush())
+    except zlib.error:
+        return True
+    return total > limit
+
+
+def _actual_dimensions_invalid(image: Image.Image, declared_size: tuple[int, int]) -> bool:
+    """Check real decoded dimensions before any pixel data is loaded or resampled."""
+    return image.width * image.height > MAX_IMAGE_PIXELS or image.size != declared_size
 
 
 def _resize_premultiplied(

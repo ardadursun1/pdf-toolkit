@@ -1015,3 +1015,306 @@ def test_smask_combined_not_smaller_keeps_both_streams_byte_identical(
         out_im = out_pdf.pages[0].Resources.XObject.ImSolid
         assert out_im.read_raw_bytes() == orig_im_raw
         assert out_im.SMask.read_raw_bytes() == orig_sm_raw
+
+
+# --- Regression tests for independent review findings (B1, B2, B4, B5, B6) ---------
+
+
+def _rgb_image_stream(pdf: pikepdf.Pdf, size: tuple[int, int], seed: int = 0) -> pikepdf.Stream:
+    from tests.fixtures.make_fixtures import _make_image_stream, _make_sample_rgb_image
+
+    return _make_image_stream(pdf, _make_sample_rgb_image(size[0], size[1], seed=seed))
+
+
+def _jpeg_image_stream(
+    pdf: pikepdf.Pdf, actual_size: tuple[int, int], declared_size: tuple[int, int]
+) -> pikepdf.Stream:
+    import io
+
+    buffer = io.BytesIO()
+    Image.new("RGB", actual_size, (120, 80, 40)).save(buffer, format="JPEG", quality=30)
+    stream = pikepdf.Stream(pdf, buffer.getvalue())
+    stream.Filter = pikepdf.Name.DCTDecode
+    stream.Type = pikepdf.Name.XObject
+    stream.Subtype = pikepdf.Name.Image
+    stream.Width, stream.Height = declared_size
+    stream.ColorSpace = pikepdf.Name.DeviceRGB
+    stream.BitsPerComponent = 8
+    return stream
+
+
+def _single_page_pdf(
+    pdf: pikepdf.Pdf, xobjects: pikepdf.Dictionary, content: bytes, **extra: object
+) -> None:
+    pdf.pages.append(
+        pikepdf.Page(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Page,
+                MediaBox=[0, 0, 595, 842],
+                Resources=pikepdf.Dictionary(XObject=xobjects, **extra.pop("resources", {})),
+                Contents=pdf.make_stream(content),
+                **extra,
+            )
+        )
+    )
+
+
+def test_type3_glyph_image_inherited_from_page_resources_survives(tmp_path: Path) -> None:
+    from scripts.try_compress import render_page_pil
+
+    # B1: a Type 3 font WITHOUT /Resources draws a page-level XObject from its glyph.
+    src = tmp_path / "type3_inherited.pdf"
+    pdf = pikepdf.new()
+    red = pdf.make_stream(Image.new("RGB", (100, 100), (220, 20, 20)).tobytes())
+    red.Type, red.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+    red.Width, red.Height = 100, 100
+    red.ColorSpace, red.BitsPerComponent = pikepdf.Name.DeviceRGB, 8
+
+    glyph = pdf.make_stream(b"100 0 0 0 100 100 d0 q 100 0 0 100 0 0 cm /ImGlyph Do Q")
+    type3_font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name("/Type3"),
+            FontBBox=[0, 0, 100, 100],
+            FontMatrix=[0.01, 0, 0, 0.01, 0, 0],
+            CharProcs=pikepdf.Dictionary(b=glyph),
+            Encoding=pikepdf.Dictionary(
+                Type=pikepdf.Name.Encoding, Differences=pikepdf.Array([66, pikepdf.Name.b])
+            ),
+            FirstChar=66,
+            LastChar=66,
+            Widths=pikepdf.Array([100]),
+        )
+    )
+    big = _rgb_image_stream(pdf, (1200, 1200), seed=3)
+    # Glyph 'B' at 200 pt -> red square covering x=[100, 300], y=[400, 600] pt.
+    _single_page_pdf(
+        pdf,
+        pikepdf.Dictionary(ImGlyph=red, ImBig=big),
+        b"BT /FT3 200 Tf 100 400 Td (B) Tj ET q 144 0 0 144 50 50 cm /ImBig Do Q",
+        resources={"Font": pikepdf.Dictionary(FT3=type3_font)},
+    )
+    pdf.save(src)
+
+    out = tmp_path / "type3_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=out)
+
+    assert result.images_processed == 1  # ImBig only
+    assert result.output_path == out
+    with pikepdf.open(out) as out_pdf:
+        assert "/ImGlyph" in out_pdf.pages[0].Resources.XObject
+    r, g, b = render_page_pil(out, page_index=0, scale=1.0).getpixel((200, 842 - 500))
+    assert r > 180 and g < 80 and b < 80, (r, g, b)
+
+
+def test_image_shared_with_stamp_annotation_is_skipped_as_non_page_usage(tmp_path: Path) -> None:
+    # B2: 36x36 pt on the page (2000 DPI) but 500x500 pt inside a Stamp appearance.
+    src = tmp_path / "annot_shared.pdf"
+    pdf = pikepdf.new()
+    shared = _rgb_image_stream(pdf, (1000, 1000), seed=5)
+    big = _rgb_image_stream(pdf, (1200, 1200), seed=6)
+
+    appearance = pdf.make_stream(b"q 500 0 0 500 0 0 cm /ImShared Do Q")
+    appearance.Type, appearance.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+    appearance.BBox = [0, 0, 500, 500]
+    appearance.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(ImShared=shared))
+    stamp = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Annot,
+            Subtype=pikepdf.Name.Stamp,
+            Rect=[50, 200, 550, 700],
+            AP=pikepdf.Dictionary(N=appearance),
+        )
+    )
+    _single_page_pdf(
+        pdf,
+        pikepdf.Dictionary(ImShared=shared, ImBig=big),
+        b"q 36 0 0 36 10 10 cm /ImShared Do Q q 144 0 0 144 300 50 cm /ImBig Do Q",
+        Annots=pikepdf.Array([stamp]),
+    )
+    pdf.save(src)
+
+    out = tmp_path / "annot_shared_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert result.skip_reasons == {"non_page_usage": 1}
+    assert result.images_processed == 1  # ImBig only
+    assert result.output_path == out
+    with pikepdf.open(out) as out_pdf:
+        im = out_pdf.pages[0].Resources.XObject.ImShared
+        assert (int(im.Width), int(im.Height)) == (1000, 1000)
+
+
+def test_image_used_in_tiling_pattern_is_skipped_as_non_page_usage(tmp_path: Path) -> None:
+    src = tmp_path / "pattern_shared.pdf"
+    pdf = pikepdf.new()
+    shared = _rgb_image_stream(pdf, (1000, 1000), seed=7)
+    pattern = pdf.make_stream(b"q 400 0 0 400 0 0 cm /ImShared Do Q")
+    pattern.Type = pikepdf.Name.Pattern
+    pattern.PatternType, pattern.PaintType, pattern.TilingType = 1, 1, 1
+    pattern.BBox = [0, 0, 400, 400]
+    pattern.XStep, pattern.YStep = 400, 400
+    pattern.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(ImShared=shared))
+    _single_page_pdf(
+        pdf,
+        pikepdf.Dictionary(ImShared=shared),
+        b"q 36 0 0 36 10 10 cm /ImShared Do Q /Pattern cs /P1 scn 50 100 400 400 re f",
+        resources={"Pattern": pikepdf.Dictionary(P1=pattern)},
+    )
+    pdf.save(src)
+
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.skip_reasons == {"non_page_usage": 1}
+
+
+def test_jpeg_with_mismatched_declared_dimensions_is_skipped(tmp_path: Path) -> None:
+    # B4: dictionary claims 600x400, the JPEG data is really 1200x800.
+    src = tmp_path / "jpeg_mismatch.pdf"
+    pdf = pikepdf.new()
+    stream = _jpeg_image_stream(pdf, actual_size=(1200, 800), declared_size=(600, 400))
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), b"q 72 0 0 48 50 50 cm /Im0 Do Q")
+    pdf.save(src)
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.skip_reasons == {"invalid_dimensions": 1}
+
+
+def test_spoofed_jpeg_above_pixel_limit_is_skipped_without_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import JpegImagePlugin
+
+    import pdftoolkit.core.compress as compress_mod
+
+    # Declared 100x100 (10_000 px) passes the metadata check; the JPEG is 400x400.
+    monkeypatch.setattr(compress_mod, "MAX_IMAGE_PIXELS", 50_000)
+    src = tmp_path / "jpeg_spoof.pdf"
+    pdf = pikepdf.new()
+    stream = _jpeg_image_stream(pdf, actual_size=(400, 400), declared_size=(100, 100))
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), b"q 7.2 0 0 7.2 50 50 cm /Im0 Do Q")
+    pdf.save(src)
+
+    def forbid_pixel_decoding(self: object) -> None:
+        raise AssertionError("JPEG pixel data must not be decoded")
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", forbid_pixel_decoding)
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.skip_reasons == {"invalid_dimensions": 1}
+
+
+def test_inflated_flate_stream_is_skipped_before_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import zlib
+
+    # B4: declared 1000x1000 RGB (3 MB), but the Flate data inflates to 50 MB.
+    src = tmp_path / "flate_bomb.pdf"
+    pdf = pikepdf.new()
+    stream = pikepdf.Stream(pdf, zlib.compress(b"\x00" * (50 * 1024 * 1024), level=9))
+    stream.Filter = pikepdf.Name.FlateDecode
+    stream.Type, stream.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+    stream.Width, stream.Height = 1000, 1000
+    stream.ColorSpace, stream.BitsPerComponent = pikepdf.Name.DeviceRGB, 8
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), b"q 100 0 0 100 50 50 cm /Im0 Do Q")
+    pdf.save(src)
+
+    decode_calls = 0
+    original_as_pil = pikepdf.PdfImage.as_pil_image
+
+    def counting_as_pil(self: pikepdf.PdfImage, *args: object, **kwargs: object) -> Image.Image:
+        nonlocal decode_calls
+        decode_calls += 1
+        return original_as_pil(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pikepdf.PdfImage, "as_pil_image", counting_as_pil)
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.skip_reasons == {"decode_error": 1}
+    assert decode_calls == 0
+
+
+def test_q_stack_overflow_without_cm_keeps_true_placement(tmp_path: Path) -> None:
+    from pdftoolkit.core.placement import MAX_CTM_STACK_DEPTH, collect_image_placements
+
+    # B5: outer 10x scale, then more nested q/Q than the stack holds, then 50x50 cm.
+    # True placed size: 500 x 500 pt -> 1200 px / (500/72 in) = 172.8 DPI.
+    src = tmp_path / "deep_q.pdf"
+    pdf = pikepdf.new()
+    stream = _rgb_image_stream(pdf, (1200, 1200), seed=8)
+    nesting = MAX_CTM_STACK_DEPTH + 10
+    content = (
+        b"q 10 0 0 10 0 0 cm " + b"q " * nesting + b"Q " * nesting + b"50 0 0 50 0 0 cm /Im0 Do Q"
+    )
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), content)
+    pdf.save(src)
+
+    with pikepdf.open(src) as check:
+        placements = next(iter(collect_image_placements(check).values()))
+    assert len(placements) == 1
+    assert placements[0].width_pt == pytest.approx(500.0)
+    assert placements[0].height_pt == pytest.approx(500.0)
+    assert placements[0].dpi_x == pytest.approx(172.8)
+
+
+def test_q_stack_overflow_with_cm_is_treated_as_unknown_placement(tmp_path: Path) -> None:
+    from pdftoolkit.core.placement import MAX_CTM_STACK_DEPTH, collect_image_placements
+
+    # B5: `cm` inside the overflowed region makes the CTM untrackable; the image must
+    # not get a (wrong, too high) DPI and must not be downsampled.
+    src = tmp_path / "deep_q_cm.pdf"
+    pdf = pikepdf.new()
+    stream = _rgb_image_stream(pdf, (1200, 1200), seed=9)
+    nesting = MAX_CTM_STACK_DEPTH + 10
+    content = (
+        b"q 10 0 0 10 0 0 cm "
+        + b"q 0.5 0 0 0.5 0 0 cm " * nesting
+        + b"Q " * nesting
+        + b"50 0 0 50 0 0 cm /Im0 Do Q"
+    )
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), content)
+    pdf.save(src)
+
+    with pikepdf.open(src) as check:
+        assert collect_image_placements(check) == {}
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+
+    assert result.images_processed == 0
+    assert result.skip_reasons == {"placement_unknown": 1}
+
+
+def test_form_with_font_only_resources_inherits_page_xobjects(tmp_path: Path) -> None:
+    from pdftoolkit.core.placement import collect_image_placements, compute_ref_dpi
+
+    # B6: the Form's /Resources has /Font but no /XObject; /ImPage comes from the page.
+    # 900 px over 72 pt (1 inch) -> 900 DPI.
+    src = tmp_path / "form_partial_resources.pdf"
+    pdf = pikepdf.new()
+    image = _rgb_image_stream(pdf, (900, 900), seed=10)
+    form = pdf.make_stream(b"q 72 0 0 72 0 0 cm /ImPage Do Q")
+    form.Type, form.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+    form.BBox = [0, 0, 100, 100]
+    form.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary())
+    _single_page_pdf(
+        pdf, pikepdf.Dictionary(FmB=form, ImPage=image), b"q 1 0 0 1 100 100 cm /FmB Do Q"
+    )
+    pdf.save(src)
+
+    with pikepdf.open(src) as check:
+        image_objgen = check.pages[0].Resources.XObject.ImPage.objgen
+        placements = collect_image_placements(check).get(image_objgen, [])
+    assert len(placements) == 1
+    assert placements[0].width_pt == pytest.approx(72.0)
+    assert compute_ref_dpi(placements) == pytest.approx(900.0)
+
+    result = compress_pdf(src, preset=CompressionPreset.HIGH, output=tmp_path / "out.pdf")
+    assert result.images_processed == 1
