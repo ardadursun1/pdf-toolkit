@@ -20,11 +20,14 @@ from pdftoolkit.core import (
     CorruptedPdfError,
     EncryptedPdfError,
     InsufficientFilesError,
+    InvalidPageRangeError,
     MergeResult,
     PdfWriteError,
+    SplitMode,
+    SplitResult,
 )
 from pdftoolkit.ui.main_window import MainWindow
-from pdftoolkit.ui.worker import CompressionWorker, MergeWorker
+from pdftoolkit.ui.worker import CompressionWorker, MergeWorker, SplitWorker
 
 
 @pytest.fixture(scope="module")
@@ -37,7 +40,7 @@ def qapp() -> QApplication:
 
 
 def _run_worker_in_thread(
-    worker: CompressionWorker | MergeWorker,
+    worker: CompressionWorker | MergeWorker | SplitWorker,
     cancel_on_first_progress: bool = False,
     timeout_ms: int = 10_000,
 ) -> dict[str, list[object]]:
@@ -523,13 +526,17 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
         window = MainWindow()
         window.show()
 
-        assert window.tab_widget.count() == 2
+        assert window.tab_widget.count() == 3
         assert window.tab_widget.tabText(0) == strings.get("tab_compress")
         assert window.tab_widget.tabText(1) == strings.get("tab_merge")
+        assert window.tab_widget.tabText(2) == strings.get("tab_split")
         assert window.tab_widget.currentWidget() is window.compress_tab
 
         window.tab_widget.setCurrentIndex(1)
         assert window.tab_widget.currentWidget() is window.merge_tab
+
+        window.tab_widget.setCurrentIndex(2)
+        assert window.tab_widget.currentWidget() is window.split_tab
 
         window.tab_widget.setCurrentIndex(0)
         assert window.tab_widget.currentWidget() is window.compress_tab
@@ -545,6 +552,7 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
 
     assert window.is_running()
     assert not window.tab_widget.isTabEnabled(1)
+    assert not window.tab_widget.isTabEnabled(2)
     assert not window.tab_widget.tabBar().isEnabled()
 
     loop = QEventLoop()
@@ -557,6 +565,7 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     assert not window.is_running()
     assert window.tab_widget.isTabEnabled(0)
     assert window.tab_widget.isTabEnabled(1)
+    assert window.tab_widget.isTabEnabled(2)
     assert window.tab_widget.tabBar().isEnabled()
     window.close()
 
@@ -902,3 +911,318 @@ def test_window_close_while_merging_cancels_cooperatively_without_terminate(
         mock_terminate.assert_not_called()
         assert not window.is_running()
         assert not list(tmp_path.glob(".*.tmp"))
+
+
+# --- SplitWorker & SplitTab tests -----------------------------------------------
+
+
+def test_split_tab_initial_state_button_activation_and_mode_toggles(
+    qapp: QApplication, fixtures_dir: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    window.tab_widget.setCurrentIndex(2)
+    split_tab = window.split_tab
+
+    # No PDF loaded: split & change folder disabled; RANGES mode default
+    assert split_tab.current_pdf is None
+    assert not split_tab.split_button.isEnabled()
+    assert not split_tab.change_folder_button.isEnabled()
+    assert split_tab.selected_mode() is SplitMode.RANGES
+    assert split_tab.ranges_input.isEnabled()
+    assert not split_tab.every_n_spinbox.isEnabled()
+    assert split_tab.desired_output_dir() is None
+
+    # Toggle EVERY_PAGE -> both ranges_input and every_n_spinbox disabled
+    split_tab.radio_every_page.setChecked(True)
+    assert split_tab.selected_mode() is SplitMode.EVERY_PAGE
+    assert not split_tab.ranges_input.isEnabled()
+    assert not split_tab.every_n_spinbox.isEnabled()
+
+    # Toggle EVERY_N_PAGES -> only every_n_spinbox enabled
+    split_tab.radio_every_n.setChecked(True)
+    assert split_tab.selected_mode() is SplitMode.EVERY_N_PAGES
+    assert not split_tab.ranges_input.isEnabled()
+    assert split_tab.every_n_spinbox.isEnabled()
+
+    # Toggle back to RANGES -> only ranges_input enabled
+    split_tab.radio_ranges.setChecked(True)
+    assert split_tab.selected_mode() is SplitMode.RANGES
+    assert split_tab.ranges_input.isEnabled()
+    assert not split_tab.every_n_spinbox.isEnabled()
+
+    # Load valid PDF -> split_button & change_folder_button enable, default dir set
+    src = fixtures_dir / "text_3_pages.pdf"
+    split_tab.load_pdf(src)
+    assert split_tab.current_pdf is not None
+    assert split_tab.current_pdf.page_count == 3
+    assert split_tab.split_button.isEnabled()
+    assert split_tab.change_folder_button.isEnabled()
+    assert split_tab.desired_output_dir() == src.parent
+
+
+def test_split_tab_rejects_non_pdf_fake_folder_encrypted_and_corrupted_files(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    split_tab = window.split_tab
+
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("hello", encoding="utf-8")
+    fake_pdf_dir = tmp_path / "FakeFolder.pdf"
+    fake_pdf_dir.mkdir()
+
+    for bad_path in (txt_file, fake_pdf_dir):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(bad_path))])
+        drop_event = QDropEvent(
+            QPointF(10.0, 10.0),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        split_tab.drop_area.dropEvent(drop_event)
+        assert split_tab.current_pdf is None
+        assert not split_tab.split_button.isEnabled()
+        assert split_tab.drop_area.is_error_status()
+        assert split_tab.drop_area.status_text() == strings.get("error_not_pdf")
+
+    corrupted = fixtures_dir / "corrupted.pdf"
+    split_tab.load_pdf(corrupted)
+    assert split_tab.current_pdf is None
+    assert not split_tab.split_button.isEnabled()
+    assert split_tab.drop_area.is_error_status()
+    assert split_tab.drop_area.status_text() == strings.get("error_corrupted", name=corrupted.name)
+
+    encrypted = fixtures_dir / "encrypted.pdf"
+    split_tab.load_pdf(encrypted)
+    assert split_tab.current_pdf is None
+    assert not split_tab.split_button.isEnabled()
+    assert split_tab.drop_area.is_error_status()
+    assert split_tab.drop_area.status_text() == strings.get("error_encrypted", name=encrypted.name)
+
+
+def test_split_tab_invalid_ranges_show_localized_error_and_create_no_files(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    split_tab = window.split_tab
+
+    out_dir = tmp_path / "no_files_expected"
+    out_dir.mkdir()
+
+    split_tab.load_pdf(fixtures_dir / "text_3_pages.pdf")
+    split_tab.set_output_directory(out_dir)
+    split_tab.set_selected_mode(SplitMode.RANGES)
+
+    # Empty string
+    split_tab.ranges_input.setText("")
+    split_tab.split_button.click()
+    assert not split_tab.is_running()
+    assert split_tab.drop_area.is_error_status()
+    assert split_tab.drop_area.status_text() == strings.get("error_empty_page_range")
+    assert list(out_dir.iterdir()) == []
+
+    # Descending ("5-2") and out-of-bounds ("1-99") ranges
+    for bad_range in ("5-2", "1-99"):
+        split_tab.ranges_input.setText(bad_range)
+        split_tab.split_button.click()
+        assert not split_tab.is_running()
+        assert split_tab.drop_area.is_error_status()
+        assert split_tab.drop_area.status_text() == strings.get(
+            "error_invalid_page_range_with_max",
+            max_page=3,
+        )
+        assert list(out_dir.iterdir()) == []
+
+
+def test_split_worker_and_tab_end_to_end_all_three_modes_and_integrity_warnings(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+
+    # Prepare a 5-page PDF with digital signature, PDF/A-1 XMP, and owner password
+    raw_pdf = _make_labeled_ui_pdf(
+        tmp_path / "raw5.pdf",
+        ["SP1", "SP2", "SP3", "SP4", "SP5"],
+    )
+    flagged_src = tmp_path / "contract.pdf"
+    with pikepdf.open(raw_pdf) as pdf:
+        sig_val = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Sig,
+                Filter=pikepdf.Name("/Adobe.PPKLite"),
+                ByteRange=[0, 10, 20, 30],
+            )
+        )
+        sig_field = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                FT=pikepdf.Name.Sig,
+                T="SigSplit",
+                V=sig_val,
+                Rect=[0, 0, 0, 0],
+            )
+        )
+        pdf.pages[0].obj.Annots = pikepdf.Array([sig_field])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([sig_field]), SigFlags=3)
+        xmp = (
+            b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+            b'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" '
+            b'pdfaid:part="1" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta>'
+        )
+        meta = pdf.make_stream(xmp)
+        meta.Type = pikepdf.Name.Metadata
+        meta.Subtype = pikepdf.Name.XML
+        pdf.Root.Metadata = meta
+        perms = pikepdf.Permissions(extract=False, modify_other=False)
+        pdf.save(
+            flagged_src,
+            object_stream_mode=pikepdf.ObjectStreamMode.disable,
+            encryption=pikepdf.Encryption(user="", owner="owner-secret", allow=perms),
+        )
+
+    # Verify SplitWorker directly: success, cooperative cancellation, and InvalidPageRangeError
+    direct_dir = tmp_path / "direct_worker_out"
+    direct_dir.mkdir()
+    ok_worker = SplitWorker(
+        source=flagged_src,
+        mode=SplitMode.RANGES,
+        output_dir=direct_dir,
+        page_ranges="1, 3",
+    )
+    ok_events = _run_worker_in_thread(ok_worker)
+    assert len(ok_events["finished"]) == 1
+    assert isinstance(ok_events["finished"][0], SplitResult)
+    assert ok_events["finished"][0].output_count == 2
+
+    cancel_dir = tmp_path / "cancel_worker_out"
+    cancel_dir.mkdir()
+    cancel_worker = SplitWorker(
+        source=flagged_src,
+        mode=SplitMode.EVERY_PAGE,
+        output_dir=cancel_dir,
+    )
+    cancel_events = _run_worker_in_thread(cancel_worker, cancel_on_first_progress=True)
+    assert len(cancel_events["cancelled"]) == 1
+    assert list(cancel_dir.iterdir()) == []
+
+    bad_worker = SplitWorker(
+        source=flagged_src,
+        mode=SplitMode.RANGES,
+        output_dir=tmp_path,
+        page_ranges="9-1",
+    )
+    bad_events = _run_worker_in_thread(bad_worker)
+    assert len(bad_events["failed"]) == 1
+    assert isinstance(bad_events["failed"][0], InvalidPageRangeError)
+
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(2)
+    split_tab = window.split_tab
+    split_tab.load_pdf(flagged_src)
+
+    def run_current_split_and_wait() -> None:
+        split_tab.start_split()
+        assert window.is_running()
+        assert not window.tab_widget.isTabEnabled(0)
+        assert not window.tab_widget.isTabEnabled(1)
+        assert not window.tab_widget.tabBar().isEnabled()
+        loop = QEventLoop()
+        assert split_tab._thread is not None
+        split_tab._thread.finished.connect(loop.quit)
+        QTimer.singleShot(10_000, loop.quit)
+        loop.exec()
+        qapp.processEvents()
+        assert not window.is_running()
+
+    # Mode 1: RANGES ("1-2, 5" -> 2 output files + all 3 integrity warnings)
+    dir_ranges = tmp_path / "ui_ranges"
+    dir_ranges.mkdir()
+    split_tab.set_output_directory(dir_ranges)
+    split_tab.set_selected_mode(SplitMode.RANGES)
+    split_tab.ranges_input.setText("1-2, 5")
+    run_current_split_and_wait()
+
+    assert len(list(dir_ranges.glob("*.pdf"))) == 2
+    assert split_tab.result_group.isVisible()
+    assert "2" in split_tab.result_headline_label.text()
+    assert "contract_pages_1-2.pdf" in split_tab.files_list_text.toPlainText()
+    assert "contract_page_5.pdf" in split_tab.files_list_text.toPlainText()
+    assert split_tab.warnings_label.isVisible()
+    warnings_text = split_tab.warnings_label.text()
+    assert strings.get("warning_digital_signature") in warnings_text
+    assert strings.get("warning_encryption_removed") in warnings_text
+    assert strings.get("warning_pdfa") in warnings_text
+
+    # Mode 2: EVERY_PAGE (5 pages -> 5 output files)
+    dir_every = tmp_path / "ui_every_page"
+    dir_every.mkdir()
+    split_tab.set_output_directory(dir_every)
+    split_tab.set_selected_mode(SplitMode.EVERY_PAGE)
+    run_current_split_and_wait()
+
+    assert len(list(dir_every.glob("*.pdf"))) == 5
+    assert "5" in split_tab.result_headline_label.text()
+    assert len(split_tab.files_list_text.toPlainText().splitlines()) == 5
+
+    # Mode 3: EVERY_N_PAGES (5 pages, N=2 -> 3 output files)
+    dir_every_n = tmp_path / "ui_every_n"
+    dir_every_n.mkdir()
+    split_tab.set_output_directory(dir_every_n)
+    split_tab.set_selected_mode(SplitMode.EVERY_N_PAGES)
+    split_tab.every_n_spinbox.setValue(2)
+    run_current_split_and_wait()
+
+    assert len(list(dir_every_n.glob("*.pdf"))) == 3
+    assert "3" in split_tab.result_headline_label.text()
+    assert "contract_pages_1-2.pdf" in split_tab.files_list_text.toPlainText()
+    assert "contract_pages_3-4.pdf" in split_tab.files_list_text.toPlainText()
+    assert "contract_page_5.pdf" in split_tab.files_list_text.toPlainText()
+
+    window.close()
+
+
+def test_window_close_while_splitting_cancels_cooperatively_without_terminate(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    many_pages_pdf = _make_labeled_ui_pdf(
+        tmp_path / "many.pdf",
+        [f"PAGE_{i}" for i in range(1, 25)],
+    )
+    out_dir = tmp_path / "split_close_out"
+    out_dir.mkdir()
+
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(2)
+    split_tab = window.split_tab
+    split_tab.load_pdf(many_pages_pdf)
+    split_tab.set_output_directory(out_dir)
+    split_tab.set_selected_mode(SplitMode.EVERY_PAGE)
+
+    with patch.object(QThread, "terminate") as mock_terminate:
+        split_tab.start_split()
+        assert window.is_running()
+        assert not window.tab_widget.isTabEnabled(0)
+        assert not window.tab_widget.isTabEnabled(1)
+
+        window.close()
+
+        loop = QEventLoop()
+        if split_tab._thread is not None:
+            split_tab._thread.finished.connect(loop.quit)
+            QTimer.singleShot(10_000, loop.quit)
+            loop.exec()
+        qapp.processEvents()
+
+        mock_terminate.assert_not_called()
+        assert not window.is_running()
+        assert not list(out_dir.glob(".*.tmp"))

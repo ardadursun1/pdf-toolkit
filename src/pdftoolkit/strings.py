@@ -15,6 +15,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "app_title": "PDF Toolkit",
         "tab_compress": "Compress",
         "tab_merge": "Merge",
+        "tab_split": "Split",
         "drop_hint": "Drag and drop a PDF file here",
         "browse_button": "Choose PDF…",
         "file_dialog_title": "Choose a PDF file",
@@ -95,6 +96,13 @@ _STRINGS: dict[str, dict[str, str]] = {
             "or choose another folder using 'Change folder…'."
         ),
         "error_insufficient_files": "Please add at least 2 PDF files to merge.",
+        "error_empty_page_range": "Please enter at least one page or range (e.g. 1-3, 5).",
+        "error_invalid_page_range": (
+            "Invalid page range. Check page numbers and format (e.g. 1-3, 5)."
+        ),
+        "error_invalid_page_range_with_max": (
+            "Invalid page range. Enter pages between 1 and {max_page} (e.g. 1-3, 5)."
+        ),
         "error_unexpected": "An unexpected error occurred while reading: {name}",
         "error_unexpected_general": "An unexpected error occurred.",
         "error_details_title": "Error details",
@@ -119,11 +127,26 @@ _STRINGS: dict[str, dict[str, str]] = {
         "merge_button": "Merge",
         "status_merging": "Merging… ({done}/{total})",
         "merge_result_summary": "Merged {files} files · {pages} total pages ({size})",
+        "split_mode_group_title": "Split Mode",
+        "split_mode_ranges_label": "Page ranges (each range becomes a separate PDF)",
+        "split_ranges_placeholder": "e.g. 1-3, 5, 8-10",
+        "split_mode_every_page_label": "Extract every page into a separate PDF",
+        "split_mode_every_n_label": "Split every N pages:",
+        "split_every_n_suffix": " pages",
+        "split_output_folder_label": "Folder: {path}",
+        "split_output_placeholder": "Output folder will appear here once a PDF is selected",
+        "split_output_preview": "Will create {count} PDF file(s) (e.g. {example})",
+        "split_button": "Split",
+        "status_splitting": "Splitting… ({done}/{total})",
+        "split_result_summary": "Created {count} PDF files ({size} total)",
+        "split_result_folder": "Output folder: {path}",
+        "split_files_title": "Created files",
     },
     "tr": {
         "app_title": "PDF Toolkit",
         "tab_compress": "Sıkıştır",
         "tab_merge": "Birleştir",
+        "tab_split": "Böl",
         "drop_hint": "PDF dosyasını buraya sürükleyip bırakın",
         "browse_button": "PDF seç…",
         "file_dialog_title": "Bir PDF dosyası seçin",
@@ -208,6 +231,13 @@ _STRINGS: dict[str, dict[str, str]] = {
             "başka bir klasör seçin."
         ),
         "error_insufficient_files": "Birleştirmek için lütfen en az 2 PDF dosyası ekleyin.",
+        "error_empty_page_range": "Lütfen en az bir sayfa veya aralık girin (ör. 1-3, 5).",
+        "error_invalid_page_range": (
+            "Geçersiz sayfa aralığı. Sayfa numaralarını ve biçimi kontrol edin (ör. 1-3, 5)."
+        ),
+        "error_invalid_page_range_with_max": (
+            "Geçersiz sayfa aralığı. 1 ile {max_page} arasında sayfa girin (ör. 1-3, 5)."
+        ),
         "error_unexpected": "Dosya okunurken beklenmeyen bir hata oluştu: {name}",
         "error_unexpected_general": "Beklenmeyen bir hata oluştu.",
         "error_details_title": "Hata ayrıntısı",
@@ -232,6 +262,20 @@ _STRINGS: dict[str, dict[str, str]] = {
         "merge_button": "Birleştir",
         "status_merging": "Birleştiriliyor… ({done}/{total})",
         "merge_result_summary": "{files} dosya birleştirildi · Toplam {pages} sayfa ({size})",
+        "split_mode_group_title": "Bölme Modu",
+        "split_mode_ranges_label": "Sayfa aralıkları (her aralık ayrı bir PDF olur)",
+        "split_ranges_placeholder": "ör. 1-3, 5, 8-10",
+        "split_mode_every_page_label": "Her sayfayı ayrı PDF yap",
+        "split_mode_every_n_label": "Her N sayfada bir böl:",
+        "split_every_n_suffix": " sayfa",
+        "split_output_folder_label": "Klasör: {path}",
+        "split_output_placeholder": "PDF seçildiğinde çıktı klasörü burada gösterilir",
+        "split_output_preview": "{count} PDF dosyası oluşturulacak (ör. {example})",
+        "split_button": "Böl",
+        "status_splitting": "Bölünüyor… ({done}/{total})",
+        "split_result_summary": "{count} PDF dosyası oluşturuldu (toplam {size})",
+        "split_result_folder": "Çıktı klasörü: {path}",
+        "split_files_title": "Oluşturulan dosyalar",
     },
 }
 

@@ -1,4 +1,4 @@
-"""Main application window hosting Compress and Merge tabs."""
+"""Main application window hosting Compress, Merge, and Split tabs."""
 
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from pdftoolkit.ui._shared import format_file_size
 from pdftoolkit.ui.compress_tab import CompressTab
 from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.merge_tab import MergeTab
+from pdftoolkit.ui.split_tab import SplitTab
 
 __all__ = ["MainWindow", "format_file_size"]
 
@@ -61,6 +62,12 @@ QGroupBox::title {
     border-radius: 6px;
     padding: 6px 10px;
 }
+#splitFilesText {
+    background-color: palette(alternate-base);
+    color: palette(window-text);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+}
 #errorDetailsText {
     background-color: palette(base);
     color: palette(window-text);
@@ -71,7 +78,7 @@ QGroupBox::title {
 
 
 class MainWindow(QMainWindow):
-    """Top-level tabbed window hosting PDF compression and PDF merging."""
+    """Top-level tabbed window hosting PDF compression, merging, and splitting."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -83,13 +90,16 @@ class MainWindow(QMainWindow):
 
         self._compress_tab = CompressTab(self)
         self._merge_tab = MergeTab(self)
+        self._split_tab = SplitTab(self)
 
         self._compress_tab.running_changed.connect(self._on_tab_running_changed)
         self._merge_tab.running_changed.connect(self._on_tab_running_changed)
+        self._split_tab.running_changed.connect(self._on_tab_running_changed)
 
         self._tab_widget = QTabWidget(self)
         self._tab_widget.addTab(self._compress_tab, strings.get("tab_compress"))
         self._tab_widget.addTab(self._merge_tab, strings.get("tab_merge"))
+        self._tab_widget.addTab(self._split_tab, strings.get("tab_split"))
 
         container = QWidget(self)
         layout = QVBoxLayout(container)
@@ -114,9 +124,18 @@ class MainWindow(QMainWindow):
         """Multi-PDF merge tab widget."""
         return self._merge_tab
 
+    @property
+    def split_tab(self) -> SplitTab:
+        """Single-PDF split tab widget."""
+        return self._split_tab
+
     def is_running(self) -> bool:
         """Return ``True`` while any tab is running a background worker."""
-        return self._compress_tab.is_running() or self._merge_tab.is_running()
+        return (
+            self._compress_tab.is_running()
+            or self._merge_tab.is_running()
+            or self._split_tab.is_running()
+        )
 
     def _on_tab_running_changed(self, _tab_running: bool) -> None:
         running = self.is_running()
@@ -195,6 +214,8 @@ class MainWindow(QMainWindow):
 
     @property
     def _thread(self) -> QThread | None:
+        if self._split_tab._thread is not None:
+            return self._split_tab._thread
         if self._merge_tab._thread is not None:
             return self._merge_tab._thread
         return self._compress_tab._thread
@@ -246,6 +267,8 @@ class MainWindow(QMainWindow):
                 self._compress_tab.cancel_compression()
             if self._merge_tab.is_running():
                 self._merge_tab.cancel_merge()
+            if self._split_tab.is_running():
+                self._split_tab.cancel_split()
             event.ignore()
             return
         super().closeEvent(event)
