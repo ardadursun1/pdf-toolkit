@@ -13,6 +13,8 @@ SUPPORTED_LANGUAGES = ("en", "tr")
 _STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "app_title": "PDF Toolkit",
+        "tab_compress": "Compress",
+        "tab_merge": "Merge",
         "drop_hint": "Drag and drop a PDF file here",
         "browse_button": "Choose PDF…",
         "file_dialog_title": "Choose a PDF file",
@@ -92,14 +94,36 @@ _STRINGS: dict[str, dict[str, str]] = {
             "Could not write output file ({name}). Check folder permissions and disk space, "
             "or choose another folder using 'Change folder…'."
         ),
+        "error_insufficient_files": "Please add at least 2 PDF files to merge.",
         "error_unexpected": "An unexpected error occurred while reading: {name}",
         "error_unexpected_general": "An unexpected error occurred.",
         "error_details_title": "Error details",
         "copy_error_button": "Copy to clipboard",
         "copied_error_button": "Copied",
+        "merge_drop_hint": "Drag and drop PDF files here",
+        "merge_add_button": "Add PDFs…",
+        "merge_file_dialog_title": "Choose PDF files to merge",
+        "merge_files_group_title": "Files to Merge",
+        "merge_list_empty": "Add at least 2 PDF files to merge.",
+        "merge_list_summary": "{files} files · {pages} total pages",
+        "merge_item_label": "{index}. {name} — {pages} pages · {size}",
+        "merge_added_status": "Added {count} PDF file(s).",
+        "merge_partial_rejected": (
+            "Added {added} file(s); {rejected} file(s) skipped ({last_error})"
+        ),
+        "move_up_button": "Move Up",
+        "move_down_button": "Move Down",
+        "remove_selected_button": "Remove Selected",
+        "clear_list_button": "Clear List",
+        "merge_output_placeholder": "Output path will appear here once PDFs are added",
+        "merge_button": "Merge",
+        "status_merging": "Merging… ({done}/{total})",
+        "merge_result_summary": "Merged {files} files · {pages} total pages ({size})",
     },
     "tr": {
         "app_title": "PDF Toolkit",
+        "tab_compress": "Sıkıştır",
+        "tab_merge": "Birleştir",
         "drop_hint": "PDF dosyasını buraya sürükleyip bırakın",
         "browse_button": "PDF seç…",
         "file_dialog_title": "Bir PDF dosyası seçin",
@@ -183,11 +207,31 @@ _STRINGS: dict[str, dict[str, str]] = {
             "yeterli disk alanı bulunduğundan emin olun veya 'Klasörü değiştir…' ile "
             "başka bir klasör seçin."
         ),
+        "error_insufficient_files": "Birleştirmek için lütfen en az 2 PDF dosyası ekleyin.",
         "error_unexpected": "Dosya okunurken beklenmeyen bir hata oluştu: {name}",
         "error_unexpected_general": "Beklenmeyen bir hata oluştu.",
         "error_details_title": "Hata ayrıntısı",
         "copy_error_button": "Panoya kopyala",
         "copied_error_button": "Kopyalandı",
+        "merge_drop_hint": "PDF dosyalarını buraya sürükleyip bırakın",
+        "merge_add_button": "PDF ekle…",
+        "merge_file_dialog_title": "Birleştirilecek PDF dosyalarını seçin",
+        "merge_files_group_title": "Birleştirilecek Dosyalar",
+        "merge_list_empty": "Birleştirmek için en az 2 PDF dosyası ekleyin.",
+        "merge_list_summary": "{files} dosya · Toplam {pages} sayfa",
+        "merge_item_label": "{index}. {name} — {pages} sayfa · {size}",
+        "merge_added_status": "{count} PDF dosyası eklendi.",
+        "merge_partial_rejected": (
+            "{added} dosya eklendi; {rejected} dosya atlandı ({last_error})"
+        ),
+        "move_up_button": "Yukarı Taşı",
+        "move_down_button": "Aşağı Taşı",
+        "remove_selected_button": "Seçileni Kaldır",
+        "clear_list_button": "Listeyi Temizle",
+        "merge_output_placeholder": "PDF eklendiğinde çıktı yolu burada gösterilir",
+        "merge_button": "Birleştir",
+        "status_merging": "Birleştiriliyor… ({done}/{total})",
+        "merge_result_summary": "{files} dosya birleştirildi · Toplam {pages} sayfa ({size})",
     },
 }
 

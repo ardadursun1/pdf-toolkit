@@ -1,4 +1,4 @@
-"""Drag-and-drop target for PDF files."""
+"""Drag-and-drop target for single or multiple PDF files."""
 
 from pathlib import Path
 
@@ -41,27 +41,38 @@ _STYLE_SHEET = """
 
 
 class DropArea(QFrame):
-    """Accepts a PDF via drag-and-drop or a file dialog and displays a status line."""
+    """Accepts PDF file(s) via drag-and-drop or a file dialog and displays a status line."""
 
     file_selected = Signal(Path)
+    files_selected = Signal(list)
     invalid_file = Signal()
     multiple_files_dropped = Signal()
 
-    def __init__(self, parent: QFrame | None = None) -> None:
+    def __init__(
+        self,
+        parent: QFrame | None = None,
+        *,
+        multiple: bool = False,
+        min_height: int = 150,
+    ) -> None:
         super().__init__(parent)
+        self._multiple = multiple
         self.setObjectName("dropArea")
         self.setAcceptDrops(True)
         self.setStyleSheet(_STYLE_SHEET)
-        self.setMinimumSize(420, 150)
+        self.setMinimumSize(420, min_height)
 
-        self._hint_label = QLabel(strings.get("drop_hint"))
+        hint_key = "merge_drop_hint" if multiple else "drop_hint"
+        button_key = "merge_add_button" if multiple else "browse_button"
+
+        self._hint_label = QLabel(strings.get(hint_key))
         self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint_font = self._hint_label.font()
         hint_font.setPointSizeF(hint_font.pointSizeF() * 1.25)
         hint_font.setBold(True)
         self._hint_label.setFont(hint_font)
 
-        self._browse_button = QPushButton(strings.get("browse_button"))
+        self._browse_button = QPushButton(strings.get(button_key))
         self._browse_button.clicked.connect(self._open_file_dialog)
 
         self._status_label = QLabel()
@@ -72,14 +83,19 @@ class DropArea(QFrame):
         self._status_label.setVisible(False)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(16, 14, 16, 14)
         layout.addStretch()
         layout.addWidget(self._hint_label)
         layout.addSpacing(6)
         layout.addWidget(self._browse_button, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addSpacing(10)
+        layout.addSpacing(8)
         layout.addWidget(self._status_label)
         layout.addStretch()
+
+    @property
+    def multiple(self) -> bool:
+        """Return ``True`` when configured for multi-file PDF selection."""
+        return self._multiple
 
     @property
     def browse_button(self) -> QPushButton:
@@ -133,6 +149,15 @@ class DropArea(QFrame):
             path for path in local_paths if path.suffix.lower() == PDF_SUFFIX and not path.is_dir()
         ]
         event.acceptProposedAction()
+
+        if self._multiple:
+            if pdf_paths:
+                # Pass all dropped local paths so mixed drops report rejected items too.
+                self.files_selected.emit(local_paths)
+            else:
+                self.invalid_file.emit()
+            return
+
         if pdf_paths:
             self.file_selected.emit(pdf_paths[0])
             if len(local_paths) > 1:
@@ -141,6 +166,17 @@ class DropArea(QFrame):
             self.invalid_file.emit()
 
     def _open_file_dialog(self) -> None:
+        if self._multiple:
+            file_names, _ = QFileDialog.getOpenFileNames(
+                self,
+                strings.get("merge_file_dialog_title"),
+                "",
+                strings.get("file_dialog_filter"),
+            )
+            if file_names:
+                self.files_selected.emit([Path(name) for name in file_names])
+            return
+
         file_name, _ = QFileDialog.getOpenFileName(
             self,
             strings.get("file_dialog_title"),

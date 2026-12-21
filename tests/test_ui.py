@@ -1,4 +1,4 @@
-"""Tests for the PySide6 compression UI, background worker, and localized strings."""
+"""Tests for the PySide6 compression/merge UI, background workers, and localized strings."""
 
 import os
 from pathlib import Path
@@ -6,11 +6,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pikepdf
 import pytest
 from PySide6.QtCore import QEventLoop, QMimeData, QPointF, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import QDropEvent, QGuiApplication
 from PySide6.QtTest import QSignalSpy
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from pdftoolkit import strings
 from pdftoolkit.core import (
@@ -18,10 +19,12 @@ from pdftoolkit.core import (
     CompressionResult,
     CorruptedPdfError,
     EncryptedPdfError,
+    InsufficientFilesError,
+    MergeResult,
     PdfWriteError,
 )
 from pdftoolkit.ui.main_window import MainWindow
-from pdftoolkit.ui.worker import CompressionWorker
+from pdftoolkit.ui.worker import CompressionWorker, MergeWorker
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +37,7 @@ def qapp() -> QApplication:
 
 
 def _run_worker_in_thread(
-    worker: CompressionWorker,
+    worker: CompressionWorker | MergeWorker,
     cancel_on_first_progress: bool = False,
     timeout_ms: int = 10_000,
 ) -> dict[str, list[object]]:
@@ -481,3 +484,421 @@ def test_window_result_panel_shows_integrity_warnings_and_non_page_usage_reason(
         window._on_worker_finished(optimized_result)
         assert not window.warnings_label.isVisible()
         window.close()
+
+
+# --- Tabbed MainWindow, MergeWorker & MergeTab tests ----------------------------
+
+
+def _make_labeled_ui_pdf(path: Path, labels: list[str], *, width: int = 595) -> Path:
+    """Create a small valid PDF with distinct page text markers and width."""
+    pdf = pikepdf.new()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name.Font,
+            Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica,
+        )
+    )
+    for label in labels:
+        stream = pdf.make_stream(f"BT /F1 16 Tf 72 720 Td ({label}) Tj ET".encode())
+        pdf.pages.append(
+            pikepdf.Page(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.Page,
+                    MediaBox=[0, 0, width, 842],
+                    Resources=pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font)),
+                    Contents=stream,
+                )
+            )
+        )
+    pdf.save(path)
+    return path
+
+
+def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    for lang in ("tr", "en"):
+        strings.set_language(lang)
+        window = MainWindow()
+        window.show()
+
+        assert window.tab_widget.count() == 2
+        assert window.tab_widget.tabText(0) == strings.get("tab_compress")
+        assert window.tab_widget.tabText(1) == strings.get("tab_merge")
+        assert window.tab_widget.currentWidget() is window.compress_tab
+
+        window.tab_widget.setCurrentIndex(1)
+        assert window.tab_widget.currentWidget() is window.merge_tab
+
+        window.tab_widget.setCurrentIndex(0)
+        assert window.tab_widget.currentWidget() is window.compress_tab
+        window.close()
+
+    # Verify inactive tab and tab bar are disabled while a job is running
+    strings.set_language("tr")
+    window = MainWindow()
+    window.show()
+    window.load_pdf(fixtures_dir / "image_large_rgb.pdf")
+    window.set_output_directory(tmp_path)
+    window.start_compression()
+
+    assert window.is_running()
+    assert not window.tab_widget.isTabEnabled(1)
+    assert not window.tab_widget.tabBar().isEnabled()
+
+    loop = QEventLoop()
+    assert window._thread is not None
+    window._thread.finished.connect(loop.quit)
+    QTimer.singleShot(10_000, loop.quit)
+    loop.exec()
+    qapp.processEvents()
+
+    assert not window.is_running()
+    assert window.tab_widget.isTabEnabled(0)
+    assert window.tab_widget.isTabEnabled(1)
+    assert window.tab_widget.tabBar().isEnabled()
+    window.close()
+
+
+def test_merge_worker_success_cancel_and_error_forwarding(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    first = fixtures_dir / "text_3_pages.pdf"
+    second = fixtures_dir / "image_large_rgb.pdf"
+    merged_out = tmp_path / "worker_merged.pdf"
+
+    worker = MergeWorker(sources=[first, second], output=merged_out)
+    events = _run_worker_in_thread(worker)
+    assert len(events["finished"]) == 1
+    assert not events["failed"]
+    assert not events["cancelled"]
+    result = events["finished"][0]
+    assert isinstance(result, MergeResult)
+    assert result.total_pages == 4
+    assert merged_out.is_file()
+
+    # Cooperative cancellation
+    cancelled_out = tmp_path / "worker_cancelled.pdf"
+    cancel_worker = MergeWorker(sources=[first, second], output=cancelled_out)
+    cancel_events = _run_worker_in_thread(cancel_worker, cancel_on_first_progress=True)
+    assert len(cancel_events["cancelled"]) == 1
+    assert not cancel_events["finished"]
+    assert not cancelled_out.exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+    # InsufficientFilesError forwarded via failed signal without crashing
+    bad_worker = MergeWorker(sources=[first], output=tmp_path / "insufficient.pdf")
+    bad_events = _run_worker_in_thread(bad_worker)
+    assert len(bad_events["failed"]) == 1
+    assert isinstance(bad_events["failed"][0], InsufficientFilesError)
+
+
+def test_merge_tab_button_activation_with_zero_one_and_two_files(
+    qapp: QApplication, fixtures_dir: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    merge_tab = window.merge_tab
+
+    # 0 files: merge, clear, folder, move, remove all disabled
+    assert len(merge_tab.entries) == 0
+    assert not merge_tab.merge_button.isEnabled()
+    assert not merge_tab.clear_list_button.isEnabled()
+    assert not merge_tab.change_folder_button.isEnabled()
+    assert not merge_tab.move_up_button.isEnabled()
+    assert not merge_tab.move_down_button.isEnabled()
+    assert not merge_tab.remove_selected_button.isEnabled()
+    assert merge_tab.desired_output_path() is None
+
+    # 1 file: merge button still disabled, clear & change folder enabled
+    first = fixtures_dir / "text_3_pages.pdf"
+    assert merge_tab.add_pdfs([first]) == 1
+    assert len(merge_tab.entries) == 1
+    assert not merge_tab.merge_button.isEnabled()
+    assert merge_tab.clear_list_button.isEnabled()
+    assert merge_tab.change_folder_button.isEnabled()
+    assert merge_tab.remove_selected_button.isEnabled()
+    assert merge_tab.desired_output_path() == first.with_name("text_3_pages_merged.pdf")
+
+    # 2 files: merge button becomes enabled
+    second = fixtures_dir / "image_large_rgb.pdf"
+    assert merge_tab.add_pdfs([second]) == 1
+    assert len(merge_tab.entries) == 2
+    assert merge_tab.merge_button.isEnabled()
+
+
+def test_merge_tab_add_reorder_remove_and_clear_controls(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    merge_tab = window.merge_tab
+
+    doc_a = _make_labeled_ui_pdf(tmp_path / "alpha.pdf", ["A1"])
+    doc_b = _make_labeled_ui_pdf(tmp_path / "beta.pdf", ["B1", "B2"])
+    doc_c = _make_labeled_ui_pdf(tmp_path / "gamma.pdf", ["C1"])
+
+    # Multi-file dialog via Add PDFs button
+    with patch.object(
+        QFileDialog,
+        "getOpenFileNames",
+        return_value=([str(doc_a), str(doc_b), str(doc_c)], "PDF (*.pdf)"),
+    ):
+        merge_tab.add_button.click()
+
+    assert [e.path for e in merge_tab.entries] == [doc_a, doc_b, doc_c]
+    assert merge_tab.file_list.count() == 3
+    assert merge_tab.desired_output_path() == tmp_path / "alpha_merged.pdf"
+
+    # Row 0 selected: Move Up disabled, Move Down enabled
+    merge_tab.file_list.setCurrentRow(0)
+    assert not merge_tab.move_up_button.isEnabled()
+    assert merge_tab.move_down_button.isEnabled()
+
+    # Move row 0 down -> [beta, alpha, gamma], selection follows to row 1
+    merge_tab.move_down_button.click()
+    assert [e.path for e in merge_tab.entries] == [doc_b, doc_a, doc_c]
+    assert merge_tab.file_list.currentRow() == 1
+    assert merge_tab.desired_output_path() == tmp_path / "beta_merged.pdf"
+
+    # Move row 2 (gamma) up twice to index 0 -> [gamma, beta, alpha]
+    merge_tab.file_list.setCurrentRow(2)
+    assert merge_tab.move_up_button.isEnabled()
+    assert not merge_tab.move_down_button.isEnabled()
+    merge_tab.move_up_button.click()
+    merge_tab.move_up_button.click()
+    assert [e.path for e in merge_tab.entries] == [doc_c, doc_b, doc_a]
+    assert merge_tab.file_list.currentRow() == 0
+    assert merge_tab.desired_output_path() == tmp_path / "gamma_merged.pdf"
+
+    # Remove middle item (beta) -> [gamma, alpha], merge button stays enabled (2 items)
+    merge_tab.file_list.setCurrentRow(1)
+    merge_tab.remove_selected_button.click()
+    assert [e.path for e in merge_tab.entries] == [doc_c, doc_a]
+    assert merge_tab.file_list.count() == 2
+    assert merge_tab.merge_button.isEnabled()
+
+    # Remove one more -> 1 item left, merge button disables
+    merge_tab.remove_selected_button.click()
+    assert len(merge_tab.entries) == 1
+    assert not merge_tab.merge_button.isEnabled()
+
+    # Clear list -> 0 items, placeholder restored, controls disabled
+    merge_tab.clear_list_button.click()
+    assert len(merge_tab.entries) == 0
+    assert merge_tab.file_list.count() == 0
+    assert merge_tab.desired_output_path() is None
+    assert not merge_tab.merge_button.isEnabled()
+    assert not merge_tab.clear_list_button.isEnabled()
+    assert not merge_tab.remove_selected_button.isEnabled()
+
+
+def test_merge_tab_rejects_non_pdf_fake_folder_encrypted_and_corrupted_files(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    merge_tab = window.merge_tab
+
+    txt_file = tmp_path / "readme.txt"
+    txt_file.write_text("not a pdf", encoding="utf-8")
+    fake_pdf_dir = tmp_path / "FakeFolder.pdf"
+    fake_pdf_dir.mkdir()
+
+    # Drop non-PDF file -> rejected with error_not_pdf
+    for bad_path in (txt_file, fake_pdf_dir):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(bad_path))])
+        drop_event = QDropEvent(
+            QPointF(10.0, 10.0),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        merge_tab.drop_area.dropEvent(drop_event)
+        assert len(merge_tab.entries) == 0
+        assert merge_tab.drop_area.is_error_status()
+        assert merge_tab.drop_area.status_text() == strings.get("error_not_pdf")
+
+    # Corrupted PDF -> localized error_corrupted without crashing
+    corrupted = fixtures_dir / "corrupted.pdf"
+    assert merge_tab.add_pdfs([corrupted]) == 0
+    assert len(merge_tab.entries) == 0
+    assert merge_tab.drop_area.is_error_status()
+    assert merge_tab.drop_area.status_text() == strings.get("error_corrupted", name=corrupted.name)
+
+    # Encrypted PDF -> localized error_encrypted without crashing
+    encrypted = fixtures_dir / "encrypted.pdf"
+    assert merge_tab.add_pdfs([encrypted]) == 0
+    assert len(merge_tab.entries) == 0
+    assert merge_tab.drop_area.is_error_status()
+    assert merge_tab.drop_area.status_text() == strings.get("error_encrypted", name=encrypted.name)
+
+    # Multi-file drop mixing valid PDFs and corrupted/folder items keeps valid ones and warns
+    valid_a = fixtures_dir / "text_3_pages.pdf"
+    valid_b = fixtures_dir / "image_large_rgb.pdf"
+    mixed_mime = QMimeData()
+    mixed_mime.setUrls(
+        [
+            QUrl.fromLocalFile(str(valid_a)),
+            QUrl.fromLocalFile(str(fake_pdf_dir)),
+            QUrl.fromLocalFile(str(corrupted)),
+            QUrl.fromLocalFile(str(valid_b)),
+        ]
+    )
+    mixed_drop = QDropEvent(
+        QPointF(10.0, 10.0),
+        Qt.DropAction.CopyAction,
+        mixed_mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    merge_tab.drop_area.dropEvent(mixed_drop)
+    assert [e.path for e in merge_tab.entries] == [valid_a, valid_b]
+    assert merge_tab.merge_button.isEnabled()
+    assert merge_tab.drop_area.is_error_status()
+
+
+def test_merge_tab_end_to_end_reordered_merge_and_integrity_warnings(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(1)
+    merge_tab = window.merge_tab
+
+    # Build doc_1 (PDF/A-1 + signature, 1 page) and doc_2 (owner-encrypted, 2 pages)
+    raw_1 = _make_labeled_ui_pdf(tmp_path / "raw1.pdf", ["FIRST_ADDED"], width=420)
+    doc_1 = tmp_path / "first.pdf"
+    with pikepdf.open(raw_1) as pdf:
+        sig_val = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Sig,
+                Filter=pikepdf.Name("/Adobe.PPKLite"),
+                ByteRange=[0, 10, 20, 30],
+            )
+        )
+        sig_field = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                FT=pikepdf.Name.Sig,
+                T="Sig1",
+                V=sig_val,
+                Rect=[0, 0, 0, 0],
+            )
+        )
+        pdf.pages[0].obj.Annots = pikepdf.Array([sig_field])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([sig_field]), SigFlags=3)
+        xmp = (
+            b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+            b'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" '
+            b'pdfaid:part="1" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta>'
+        )
+        meta = pdf.make_stream(xmp)
+        meta.Type = pikepdf.Name.Metadata
+        meta.Subtype = pikepdf.Name.XML
+        pdf.Root.Metadata = meta
+        pdf.save(doc_1, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+
+    raw_2 = _make_labeled_ui_pdf(
+        tmp_path / "raw2.pdf",
+        ["SECOND_P1", "SECOND_P2"],
+        width=612,
+    )
+    doc_2 = tmp_path / "second.pdf"
+    with pikepdf.open(raw_2) as pdf:
+        perms = pikepdf.Permissions(extract=False, modify_other=False)
+        pdf.save(
+            doc_2,
+            encryption=pikepdf.Encryption(user="", owner="owner-secret", allow=perms),
+        )
+
+    out_dir = tmp_path / "merged_out"
+    out_dir.mkdir()
+
+    # Add [doc_1, doc_2], then move doc_2 UP so UI order becomes [doc_2, doc_1]
+    merge_tab.add_pdfs([doc_1, doc_2])
+    merge_tab.file_list.setCurrentRow(1)
+    merge_tab.move_up_button.click()
+    merge_tab.set_output_directory(out_dir)
+
+    expected_out = out_dir / "second_merged.pdf"
+    assert merge_tab.desired_output_path() == expected_out
+
+    merge_tab.start_merge()
+    assert window.is_running()
+    assert not window.tab_widget.isTabEnabled(0)
+    assert not merge_tab.merge_button.isEnabled()
+
+    loop = QEventLoop()
+    assert merge_tab._thread is not None
+    merge_tab._thread.finished.connect(loop.quit)
+    QTimer.singleShot(10_000, loop.quit)
+    loop.exec()
+    qapp.processEvents()
+
+    assert not window.is_running()
+    assert expected_out.is_file()
+    assert merge_tab.result_group.isVisible()
+    assert "2" in merge_tab.result_headline_label.text()
+    assert "3" in merge_tab.result_headline_label.text()
+    assert expected_out.name in merge_tab.result_output_label.text()
+
+    # All 3 integrity warnings must be visible
+    assert merge_tab.warnings_label.isVisible()
+    warnings_text = merge_tab.warnings_label.text()
+    assert strings.get("warning_digital_signature") in warnings_text
+    assert strings.get("warning_encryption_removed") in warnings_text
+    assert strings.get("warning_pdfa") in warnings_text
+
+    # Verify merged PDF pages follow the reordered UI sequence [doc_2 (2p), doc_1 (1p)]
+    with pikepdf.open(expected_out) as merged_pdf:
+        assert len(merged_pdf.pages) == 3
+        assert b"SECOND_P1" in merged_pdf.pages[0].Contents.read_bytes()
+        assert b"SECOND_P2" in merged_pdf.pages[1].Contents.read_bytes()
+        assert b"FIRST_ADDED" in merged_pdf.pages[2].Contents.read_bytes()
+        assert [int(v) for v in merged_pdf.pages[0].MediaBox] == [0, 0, 612, 842]
+        assert [int(v) for v in merged_pdf.pages[2].MediaBox] == [0, 0, 420, 842]
+
+    window.close()
+
+
+def test_window_close_while_merging_cancels_cooperatively_without_terminate(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(1)
+    merge_tab = window.merge_tab
+
+    # Queue several real PDFs so the merge worker is active when window.close() fires
+    sources = [
+        fixtures_dir / "image_large_rgb.pdf",
+        fixtures_dir / "text_3_pages.pdf",
+        fixtures_dir / "image_shared_2_pages.pdf",
+        fixtures_dir / "image_large_rgb.pdf",
+    ]
+    merge_tab.add_pdfs(sources)
+    merge_tab.set_output_directory(tmp_path)
+
+    with patch.object(QThread, "terminate") as mock_terminate:
+        merge_tab.start_merge()
+        assert window.is_running()
+        window.close()
+
+        loop = QEventLoop()
+        if merge_tab._thread is not None:
+            merge_tab._thread.finished.connect(loop.quit)
+            QTimer.singleShot(10_000, loop.quit)
+            loop.exec()
+        qapp.processEvents()
+
+        mock_terminate.assert_not_called()
+        assert not window.is_running()
+        assert not list(tmp_path.glob(".*.tmp"))
