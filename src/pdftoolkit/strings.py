@@ -16,6 +16,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "tab_compress": "Compress",
         "tab_merge": "Merge",
         "tab_split": "Split",
+        "tab_pages": "Pages",
         "drop_hint": "Drag and drop a PDF file here",
         "browse_button": "Choose PDF…",
         "file_dialog_title": "Choose a PDF file",
@@ -103,6 +104,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "error_invalid_page_range_with_max": (
             "Invalid page range. Enter pages between 1 and {max_page} (e.g. 1-3, 5)."
         ),
+        "error_invalid_page_edit": (
+            "Invalid page selection or rotation. At least one valid page must remain."
+        ),
+        "error_cannot_delete_all_pages": (
+            "Cannot delete all pages; at least 1 page must remain in the document."
+        ),
         "error_unexpected": "An unexpected error occurred while reading: {name}",
         "error_unexpected_general": "An unexpected error occurred.",
         "error_details_title": "Error details",
@@ -141,12 +148,35 @@ _STRINGS: dict[str, dict[str, str]] = {
         "split_result_summary": "Created {count} PDF files ({size} total)",
         "split_result_folder": "Output folder: {path}",
         "split_files_title": "Created files",
+        "pages_group_title": "Pages",
+        "pages_empty_hint": "Select a PDF to preview, rotate, reorder, or delete pages.",
+        "pages_live_summary": (
+            "Keeping {kept}/{total} pages · Deleted: {removed} · Rotated: {rotated} · {order}"
+        ),
+        "pages_order_original": "Original order",
+        "pages_order_changed": "Reordered",
+        "pages_preview_loading": "Rendering previews… ({done}/{total})",
+        "pages_preview_unavailable": "Page thumbnails unavailable; showing numbered cards.",
+        "pages_card_label": "Page {page}",
+        "pages_card_rotated_label": "Page {page} ({degrees}°)",
+        "rotate_left_button": "Rotate Left (-90°)",
+        "rotate_right_button": "Rotate Right (+90°)",
+        "move_earlier_button": "Move Earlier",
+        "move_later_button": "Move Later",
+        "delete_pages_button": "Delete",
+        "reset_pages_button": "Reset",
+        "save_pages_button": "Save",
+        "status_saving_pages": "Saving pages… ({done}/{total})",
+        "pages_result_summary": (
+            "Saved {pages} pages ({size}) · Deleted: {removed} · Rotated: {rotated} · {order}"
+        ),
     },
     "tr": {
         "app_title": "PDF Toolkit",
         "tab_compress": "Sıkıştır",
         "tab_merge": "Birleştir",
         "tab_split": "Böl",
+        "tab_pages": "Sayfalar",
         "drop_hint": "PDF dosyasını buraya sürükleyip bırakın",
         "browse_button": "PDF seç…",
         "file_dialog_title": "Bir PDF dosyası seçin",
@@ -238,6 +268,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "error_invalid_page_range_with_max": (
             "Geçersiz sayfa aralığı. 1 ile {max_page} arasında sayfa girin (ör. 1-3, 5)."
         ),
+        "error_invalid_page_edit": (
+            "Geçersiz sayfa seçimi veya döndürme açısı. Belgede en az bir sayfa kalmalıdır."
+        ),
+        "error_cannot_delete_all_pages": (
+            "Tüm sayfalar silinemez; belgede en az 1 sayfa kalmalıdır."
+        ),
         "error_unexpected": "Dosya okunurken beklenmeyen bir hata oluştu: {name}",
         "error_unexpected_general": "Beklenmeyen bir hata oluştu.",
         "error_details_title": "Hata ayrıntısı",
@@ -276,6 +312,33 @@ _STRINGS: dict[str, dict[str, str]] = {
         "split_result_summary": "{count} PDF dosyası oluşturuldu (toplam {size})",
         "split_result_folder": "Çıktı klasörü: {path}",
         "split_files_title": "Oluşturulan dosyalar",
+        "pages_group_title": "Sayfalar",
+        "pages_empty_hint": (
+            "Sayfaları önizlemek, döndürmek, sıralamak veya silmek için bir PDF seçin."
+        ),
+        "pages_live_summary": (
+            "Kalan: {kept}/{total} sayfa · Silinen: {removed} · Döndürülen: {rotated} · {order}"
+        ),
+        "pages_order_original": "Orijinal sıra",
+        "pages_order_changed": "Sıra değiştirildi",
+        "pages_preview_loading": "Önizlemeler hazırlanıyor… ({done}/{total})",
+        "pages_preview_unavailable": (
+            "Sayfa önizlemesi kullanılamıyor; numaralı kartlar gösteriliyor."
+        ),
+        "pages_card_label": "Sayfa {page}",
+        "pages_card_rotated_label": "Sayfa {page} ({degrees}°)",
+        "rotate_left_button": "Sola Döndür (-90°)",
+        "rotate_right_button": "Sağa Döndür (+90°)",
+        "move_earlier_button": "Öne Taşı",
+        "move_later_button": "Arkaya Taşı",
+        "delete_pages_button": "Sil",
+        "reset_pages_button": "Sıfırla",
+        "save_pages_button": "Kaydet",
+        "status_saving_pages": "Sayfalar kaydediliyor… ({done}/{total})",
+        "pages_result_summary": (
+            "{pages} sayfa kaydedildi ({size}) · Silinen: {removed} · "
+            "Döndürülen: {rotated} · {order}"
+        ),
     },
 }
 

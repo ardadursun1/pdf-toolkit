@@ -1,4 +1,4 @@
-"""Main application window hosting Compress, Merge, and Split tabs."""
+"""Main application window hosting Compress, Merge, Split, and Pages tabs."""
 
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from pdftoolkit.ui._shared import format_file_size
 from pdftoolkit.ui.compress_tab import CompressTab
 from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.merge_tab import MergeTab
+from pdftoolkit.ui.pages_tab import PagesTab
 from pdftoolkit.ui.split_tab import SplitTab
 
 __all__ = ["MainWindow", "format_file_size"]
@@ -40,7 +41,7 @@ QGroupBox::title {
     left: 10px;
     padding: 0 4px;
 }
-#mergeFileList {
+#mergeFileList, #pagesGrid {
     background-color: palette(base);
     color: palette(text);
     border: 1px solid palette(mid);
@@ -78,12 +79,12 @@ QGroupBox::title {
 
 
 class MainWindow(QMainWindow):
-    """Top-level tabbed window hosting PDF compression, merging, and splitting."""
+    """Top-level tabbed window hosting PDF compression, merging, splitting, and page editing."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(strings.get("app_title"))
-        self.resize(700, 680)
+        self.resize(720, 720)
         self.setStyleSheet(_WINDOW_STYLE_SHEET)
 
         self._close_after_stop: bool = False
@@ -91,15 +92,18 @@ class MainWindow(QMainWindow):
         self._compress_tab = CompressTab(self)
         self._merge_tab = MergeTab(self)
         self._split_tab = SplitTab(self)
+        self._pages_tab = PagesTab(self)
 
         self._compress_tab.running_changed.connect(self._on_tab_running_changed)
         self._merge_tab.running_changed.connect(self._on_tab_running_changed)
         self._split_tab.running_changed.connect(self._on_tab_running_changed)
+        self._pages_tab.running_changed.connect(self._on_tab_running_changed)
 
         self._tab_widget = QTabWidget(self)
         self._tab_widget.addTab(self._compress_tab, strings.get("tab_compress"))
         self._tab_widget.addTab(self._merge_tab, strings.get("tab_merge"))
         self._tab_widget.addTab(self._split_tab, strings.get("tab_split"))
+        self._tab_widget.addTab(self._pages_tab, strings.get("tab_pages"))
 
         container = QWidget(self)
         layout = QVBoxLayout(container)
@@ -129,12 +133,18 @@ class MainWindow(QMainWindow):
         """Single-PDF split tab widget."""
         return self._split_tab
 
+    @property
+    def pages_tab(self) -> PagesTab:
+        """Interactive page preview, rotate, reorder, and delete tab widget."""
+        return self._pages_tab
+
     def is_running(self) -> bool:
-        """Return ``True`` while any tab is running a background worker."""
+        """Return ``True`` while any tab is running a background write worker."""
         return (
             self._compress_tab.is_running()
             or self._merge_tab.is_running()
             or self._split_tab.is_running()
+            or self._pages_tab.is_running()
         )
 
     def _on_tab_running_changed(self, _tab_running: bool) -> None:
@@ -214,6 +224,8 @@ class MainWindow(QMainWindow):
 
     @property
     def _thread(self) -> QThread | None:
+        if self._pages_tab._thread is not None:
+            return self._pages_tab._thread
         if self._split_tab._thread is not None:
             return self._split_tab._thread
         if self._merge_tab._thread is not None:
@@ -260,7 +272,8 @@ class MainWindow(QMainWindow):
     # --- Window close handling --------------------------------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """If any worker is running, request cooperative cancellation and wait cleanly."""
+        """Cancel any active thumbnail or write worker cooperatively before closing."""
+        self._pages_tab.stop_thumbnail_worker()
         if self.is_running():
             self._close_after_stop = True
             if self._compress_tab.is_running():
@@ -269,6 +282,8 @@ class MainWindow(QMainWindow):
                 self._merge_tab.cancel_merge()
             if self._split_tab.is_running():
                 self._split_tab.cancel_split()
+            if self._pages_tab.is_running():
+                self._pages_tab.cancel_save()
             event.ignore()
             return
         super().closeEvent(event)

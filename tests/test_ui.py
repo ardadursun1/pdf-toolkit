@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pikepdf
 import pytest
 from PySide6.QtCore import QEventLoop, QMimeData, QPointF, Qt, QThread, QTimer, QUrl
-from PySide6.QtGui import QDropEvent, QGuiApplication
+from PySide6.QtGui import QColor, QDropEvent, QGuiApplication, QImage
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -20,14 +20,22 @@ from pdftoolkit.core import (
     CorruptedPdfError,
     EncryptedPdfError,
     InsufficientFilesError,
+    InvalidPageEditError,
     InvalidPageRangeError,
     MergeResult,
+    PageSpec,
     PdfWriteError,
     SplitMode,
     SplitResult,
 )
 from pdftoolkit.ui.main_window import MainWindow
-from pdftoolkit.ui.worker import CompressionWorker, MergeWorker, SplitWorker
+from pdftoolkit.ui.worker import (
+    CompressionWorker,
+    MergeWorker,
+    PageEditWorker,
+    SplitWorker,
+    ThumbnailWorker,
+)
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +48,7 @@ def qapp() -> QApplication:
 
 
 def _run_worker_in_thread(
-    worker: CompressionWorker | MergeWorker | SplitWorker,
+    worker: CompressionWorker | MergeWorker | SplitWorker | PageEditWorker,
     cancel_on_first_progress: bool = False,
     timeout_ms: int = 10_000,
 ) -> dict[str, list[object]]:
@@ -526,10 +534,11 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
         window = MainWindow()
         window.show()
 
-        assert window.tab_widget.count() == 3
+        assert window.tab_widget.count() == 4
         assert window.tab_widget.tabText(0) == strings.get("tab_compress")
         assert window.tab_widget.tabText(1) == strings.get("tab_merge")
         assert window.tab_widget.tabText(2) == strings.get("tab_split")
+        assert window.tab_widget.tabText(3) == strings.get("tab_pages")
         assert window.tab_widget.currentWidget() is window.compress_tab
 
         window.tab_widget.setCurrentIndex(1)
@@ -537,6 +546,9 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
 
         window.tab_widget.setCurrentIndex(2)
         assert window.tab_widget.currentWidget() is window.split_tab
+
+        window.tab_widget.setCurrentIndex(3)
+        assert window.tab_widget.currentWidget() is window.pages_tab
 
         window.tab_widget.setCurrentIndex(0)
         assert window.tab_widget.currentWidget() is window.compress_tab
@@ -553,6 +565,7 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     assert window.is_running()
     assert not window.tab_widget.isTabEnabled(1)
     assert not window.tab_widget.isTabEnabled(2)
+    assert not window.tab_widget.isTabEnabled(3)
     assert not window.tab_widget.tabBar().isEnabled()
 
     loop = QEventLoop()
@@ -566,6 +579,7 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     assert window.tab_widget.isTabEnabled(0)
     assert window.tab_widget.isTabEnabled(1)
     assert window.tab_widget.isTabEnabled(2)
+    assert window.tab_widget.isTabEnabled(3)
     assert window.tab_widget.tabBar().isEnabled()
     window.close()
 
@@ -1219,6 +1233,419 @@ def test_window_close_while_splitting_cancels_cooperatively_without_terminate(
         loop = QEventLoop()
         if split_tab._thread is not None:
             split_tab._thread.finished.connect(loop.quit)
+            QTimer.singleShot(10_000, loop.quit)
+            loop.exec()
+        qapp.processEvents()
+
+        mock_terminate.assert_not_called()
+        assert not window.is_running()
+        assert not list(out_dir.glob(".*.tmp"))
+
+
+# --- PagesTab, ThumbnailWorker & PageEditWorker tests ---------------------------
+
+
+def test_pages_tab_initial_state_placeholder_cards_and_invalid_file_rejection(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    window.tab_widget.setCurrentIndex(3)
+    pages_tab = window.pages_tab
+
+    # No PDF loaded: Save, folder, and all toolbar buttons disabled
+    assert pages_tab.current_pdf is None
+    assert not pages_tab.save_button.isEnabled()
+    assert not pages_tab.change_folder_button.isEnabled()
+    assert not pages_tab.rotate_left_button.isEnabled()
+    assert not pages_tab.rotate_right_button.isEnabled()
+    assert not pages_tab.move_earlier_button.isEnabled()
+    assert not pages_tab.move_later_button.isEnabled()
+    assert not pages_tab.delete_button.isEnabled()
+    assert not pages_tab.reset_button.isEnabled()
+    assert pages_tab.desired_output_path() is None
+
+    # Valid 3-page PDF immediately creates 3 numbered cards and enables Save
+    valid_pdf = fixtures_dir / "text_3_pages.pdf"
+    pages_tab.load_pdf(valid_pdf, auto_start_thumbnails=False)
+    assert pages_tab.current_pdf is not None
+    assert pages_tab.page_grid.count() == 3
+    assert pages_tab.save_button.isEnabled()
+    assert pages_tab.change_folder_button.isEnabled()
+    assert pages_tab.current_page_specs() == (
+        PageSpec(0, 0),
+        PageSpec(1, 0),
+        PageSpec(2, 0),
+    )
+    assert pages_tab.desired_output_path() == valid_pdf.with_name("text_3_pages_edited.pdf")
+
+    # Non-PDF and .pdf-named directory are rejected cleanly
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("hello", encoding="utf-8")
+    fake_pdf_dir = tmp_path / "FakeFolder.pdf"
+    fake_pdf_dir.mkdir()
+
+    for bad_path in (txt_file, fake_pdf_dir):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(bad_path))])
+        drop_event = QDropEvent(
+            QPointF(10.0, 10.0),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        pages_tab.drop_area.dropEvent(drop_event)
+        assert pages_tab.current_pdf is None
+        assert pages_tab.page_grid.count() == 0
+        assert not pages_tab.save_button.isEnabled()
+        assert pages_tab.drop_area.is_error_status()
+        assert pages_tab.drop_area.status_text() == strings.get("error_not_pdf")
+
+    # Corrupted & encrypted PDFs show localized error messages without crashing
+    corrupted = fixtures_dir / "corrupted.pdf"
+    pages_tab.load_pdf(corrupted, auto_start_thumbnails=False)
+    assert pages_tab.current_pdf is None
+    assert not pages_tab.save_button.isEnabled()
+    assert pages_tab.drop_area.status_text() == strings.get("error_corrupted", name=corrupted.name)
+
+    encrypted = fixtures_dir / "encrypted.pdf"
+    pages_tab.load_pdf(encrypted, auto_start_thumbnails=False)
+    assert pages_tab.current_pdf is None
+    assert not pages_tab.save_button.isEnabled()
+    assert pages_tab.drop_area.status_text() == strings.get("error_encrypted", name=encrypted.name)
+    window.close()
+
+
+def test_pages_tab_reorder_rotate_delete_guard_and_reset(
+    qapp: QApplication, fixtures_dir: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    pages_tab = window.pages_tab
+    pages_tab.load_pdf(fixtures_dir / "text_3_pages.pdf", auto_start_thumbnails=False)
+
+    # Row 0 selected: Move Earlier disabled, Move Later enabled, Reset disabled
+    assert pages_tab.page_grid.currentRow() == 0
+    assert not pages_tab.move_earlier_button.isEnabled()
+    assert pages_tab.move_later_button.isEnabled()
+    assert not pages_tab.reset_button.isEnabled()
+
+    # Move row 0 later -> [1, 0, 2]; selection follows to row 1
+    pages_tab.move_later_button.click()
+    assert [s.source_index for s in pages_tab.current_page_specs()] == [1, 0, 2]
+    assert pages_tab.page_grid.currentRow() == 1
+    assert pages_tab.move_earlier_button.isEnabled()
+    assert pages_tab.move_later_button.isEnabled()
+    assert pages_tab.reset_button.isEnabled()
+
+    # Move row 2 earlier twice -> [2, 1, 0]
+    pages_tab.page_grid.clearSelection()
+    pages_tab.page_grid.setCurrentRow(2)
+    pages_tab.page_grid.item(2).setSelected(True)
+    pages_tab.move_earlier_button.click()
+    pages_tab.move_earlier_button.click()
+    assert [s.source_index for s in pages_tab.current_page_specs()] == [2, 1, 0]
+
+    # Rotate Left (0 -> 270) then Rotate Right (270 -> 0 modulo 360) then Right (0 -> 90)
+    pages_tab.rotate_left_button.click()
+    assert pages_tab.current_page_specs()[0] == PageSpec(2, 270)
+    pages_tab.rotate_right_button.click()
+    assert pages_tab.current_page_specs()[0] == PageSpec(2, 0)
+    pages_tab.rotate_right_button.click()
+    assert pages_tab.current_page_specs()[0] == PageSpec(2, 90)
+
+    # Multi-selecting all 3 pages disables move buttons AND prevents deleting all pages
+    pages_tab.page_grid.selectAll()
+    qapp.processEvents()
+    assert not pages_tab.move_earlier_button.isEnabled()
+    assert not pages_tab.move_later_button.isEnabled()
+    assert not pages_tab.delete_button.isEnabled()
+    pages_tab.delete_selected()
+    assert pages_tab.page_grid.count() == 3
+    assert pages_tab.drop_area.is_error_status()
+    assert pages_tab.drop_area.status_text() == strings.get("error_cannot_delete_all_pages")
+
+    # Select 2 of the 3 pages -> Delete removes those 2, leaving 1 page
+    pages_tab.page_grid.clearSelection()
+    pages_tab.page_grid.item(0).setSelected(True)
+    pages_tab.page_grid.item(1).setSelected(True)
+    qapp.processEvents()
+    assert pages_tab.delete_button.isEnabled()
+    pages_tab.delete_button.click()
+    assert pages_tab.page_grid.count() == 1
+    assert pages_tab.current_page_specs() == (PageSpec(0, 0),)
+
+    # Last remaining page cannot be deleted
+    assert not pages_tab.delete_button.isEnabled()
+    pages_tab.delete_selected()
+    assert pages_tab.page_grid.count() == 1
+    assert pages_tab.drop_area.status_text() == strings.get("error_cannot_delete_all_pages")
+
+    # Reset restores all 3 pages in original order with 0° rotation
+    assert pages_tab.reset_button.isEnabled()
+    pages_tab.reset_button.click()
+    assert pages_tab.current_page_specs() == (
+        PageSpec(0, 0),
+        PageSpec(1, 0),
+        PageSpec(2, 0),
+    )
+    assert not pages_tab.has_modifications()
+    assert not pages_tab.reset_button.isEnabled()
+    window.close()
+
+
+def test_thumbnail_worker_qimage_rendering_source_index_mapping_and_cancel(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+
+    # 1) Real ThumbnailWorker renders detached QImage objects on a background QThread
+    thumb_worker = ThumbnailWorker(fixtures_dir / "text_3_pages.pdf", max_edge_px=160)
+    thumb_thread = QThread()
+    thumb_worker.moveToThread(thumb_thread)
+
+    rendered: list[tuple[int, QImage]] = []
+    loop = QEventLoop()
+    thumb_worker.thumbnail_ready.connect(lambda idx, img: rendered.append((idx, img)))
+    thumb_worker.finished.connect(thumb_thread.quit)
+    thumb_worker.cancelled.connect(thumb_thread.quit)
+    thumb_worker.preview_unavailable.connect(thumb_thread.quit)
+    thumb_thread.finished.connect(loop.quit)
+    thumb_thread.started.connect(thumb_worker.run)
+
+    QTimer.singleShot(10_000, loop.quit)
+    thumb_thread.start()
+    loop.exec()
+    thumb_thread.wait(2000)
+
+    assert [idx for idx, _ in rendered] == [0, 1, 2]
+    for _, qimg in rendered:
+        assert isinstance(qimg, QImage)
+        assert not qimg.isNull()
+        assert max(qimg.width(), qimg.height()) <= 162
+
+    # 2) Late thumbnail_ready signal updates the card matching source_index (not row index)
+    four_page_pdf = _make_labeled_ui_pdf(tmp_path / "four.pdf", ["P1", "P2", "P3", "P4"])
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(3)
+    pages_tab = window.pages_tab
+    pages_tab.load_pdf(four_page_pdf, auto_start_thumbnails=False)
+
+    # Delete row 0 (source_index=0), then move source_index=3 to row 0 and rotate +90°
+    pages_tab.delete_button.click()  # remaining: [1, 2, 3]
+    pages_tab.page_grid.clearSelection()
+    pages_tab.page_grid.setCurrentRow(2)
+    pages_tab.page_grid.item(2).setSelected(True)
+    pages_tab.move_earlier_button.click()
+    pages_tab.move_earlier_button.click()
+    pages_tab.rotate_right_button.click()
+    assert pages_tab.current_page_specs() == (
+        PageSpec(3, 90),
+        PageSpec(1, 0),
+        PageSpec(2, 0),
+    )
+
+    synthetic_img = QImage(160, 100, QImage.Format.Format_RGB888)
+    synthetic_img.fill(QColor(40, 120, 200))
+    pages_tab._on_thumbnail_ready(3, synthetic_img)
+
+    assert pages_tab.has_cached_thumbnail(3)
+    assert not pages_tab.has_cached_thumbnail(1)
+    assert not pages_tab.has_cached_thumbnail(2)
+    # Reset preserves cached thumbnails without re-rendering
+    pages_tab.reset_button.click()
+    assert pages_tab.has_cached_thumbnail(3)
+    assert pages_tab.page_grid.count() == 4
+
+    # 3) Missing pypdfium2 falls back gracefully to numbered placeholder cards
+    with patch("pdftoolkit.ui.worker._import_pdfium", side_effect=ImportError("no pdfium")):
+        pages_tab.load_pdf(four_page_pdf, auto_start_thumbnails=True)
+        wait_loop = QEventLoop()
+        if pages_tab._thumb_thread is not None:
+            pages_tab._thumb_thread.finished.connect(wait_loop.quit)
+            QTimer.singleShot(5_000, wait_loop.quit)
+            wait_loop.exec()
+        qapp.processEvents()
+        assert pages_tab.page_grid.count() == 4
+        assert pages_tab.preview_status_label.isVisible()
+        assert pages_tab.preview_status_label.text() == strings.get("pages_preview_unavailable")
+
+    # 4) Reloading another PDF and closing window cooperatively stop active ThumbnailWorker
+    many_pdf = _make_labeled_ui_pdf(
+        tmp_path / "many_thumbs.pdf",
+        [f"T_{i}" for i in range(1, 20)],
+    )
+    with patch.object(QThread, "terminate") as mock_terminate:
+        pages_tab.load_pdf(many_pdf, auto_start_thumbnails=True)
+        pages_tab.load_pdf(fixtures_dir / "text_3_pages.pdf", auto_start_thumbnails=True)
+        window.close()
+        qapp.processEvents()
+        mock_terminate.assert_not_called()
+        assert not pages_tab.is_thumbnail_running()
+
+
+def test_pages_tab_and_worker_end_to_end_save_rotations_order_and_warnings(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+
+    # Build 4-page PDF: page 3 has pre-existing /Rotate=90 + signature + owner enc + PDF/A-1
+    raw_pdf = _make_labeled_ui_pdf(
+        tmp_path / "raw4.pdf", ["PG_ZERO", "PG_ONE", "PG_TWO", "PG_THREE"]
+    )
+    flagged_src = tmp_path / "portfolio.pdf"
+    with pikepdf.open(raw_pdf) as pdf:
+        pdf.pages[3].Rotate = 90
+        sig_val = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Sig,
+                Filter=pikepdf.Name("/Adobe.PPKLite"),
+                ByteRange=[0, 10, 20, 30],
+            )
+        )
+        sig_field = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                FT=pikepdf.Name.Sig,
+                T="SigPages",
+                V=sig_val,
+                Rect=[0, 0, 0, 0],
+            )
+        )
+        pdf.pages[0].obj.Annots = pikepdf.Array([sig_field])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([sig_field]), SigFlags=3)
+        xmp = (
+            b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+            b'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" '
+            b'pdfaid:part="1" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta>'
+        )
+        meta = pdf.make_stream(xmp)
+        meta.Type = pikepdf.Name.Metadata
+        meta.Subtype = pikepdf.Name.XML
+        pdf.Root.Metadata = meta
+        perms = pikepdf.Permissions(extract=False, modify_other=False)
+        pdf.save(
+            flagged_src,
+            object_stream_mode=pikepdf.ObjectStreamMode.disable,
+            encryption=pikepdf.Encryption(user="", owner="owner-secret", allow=perms),
+        )
+
+    # Direct PageEditWorker error forwarding check (empty pages -> InvalidPageEditError)
+    bad_worker = PageEditWorker(source=flagged_src, pages=[], output=tmp_path / "bad.pdf")
+    bad_events = _run_worker_in_thread(bad_worker)
+    assert len(bad_events["failed"]) == 1
+    assert isinstance(bad_events["failed"][0], InvalidPageEditError)
+
+    out_dir = tmp_path / "edited_out"
+    out_dir.mkdir()
+
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(3)
+    pages_tab = window.pages_tab
+    pages_tab.load_pdf(flagged_src, auto_start_thumbnails=False)
+    pages_tab.set_output_directory(out_dir)
+
+    # 1) Delete page 1 (PG_ONE) -> [0, 2, 3]
+    pages_tab.page_grid.clearSelection()
+    pages_tab.page_grid.setCurrentRow(1)
+    pages_tab.page_grid.item(1).setSelected(True)
+    pages_tab.delete_button.click()
+
+    # 2) Move page 3 (now at row 2) to row 0 and rotate +180° ((90 + 180) % 360 = 270)
+    pages_tab.page_grid.clearSelection()
+    pages_tab.page_grid.setCurrentRow(2)
+    pages_tab.page_grid.item(2).setSelected(True)
+    pages_tab.move_earlier_button.click()
+    pages_tab.move_earlier_button.click()
+    pages_tab.rotate_right_button.click()
+    pages_tab.rotate_right_button.click()
+
+    # 3) Rotate page 0 (now at row 1) left (-90° -> 270)
+    pages_tab.page_grid.clearSelection()
+    pages_tab.page_grid.setCurrentRow(1)
+    pages_tab.page_grid.item(1).setSelected(True)
+    pages_tab.rotate_left_button.click()
+
+    assert pages_tab.current_page_specs() == (
+        PageSpec(3, 180),
+        PageSpec(0, 270),
+        PageSpec(2, 0),
+    )
+
+    pages_tab.start_save()
+    assert window.is_running()
+    assert not window.tab_widget.isTabEnabled(0)
+    assert not window.tab_widget.isTabEnabled(1)
+    assert not window.tab_widget.isTabEnabled(2)
+    assert not window.tab_widget.tabBar().isEnabled()
+
+    loop = QEventLoop()
+    assert pages_tab._thread is not None
+    pages_tab._thread.finished.connect(loop.quit)
+    QTimer.singleShot(10_000, loop.quit)
+    loop.exec()
+    qapp.processEvents()
+
+    assert not window.is_running()
+    expected_out = out_dir / "portfolio_edited.pdf"
+    assert expected_out.is_file()
+    assert pages_tab.result_group.isVisible()
+    assert "3" in pages_tab.result_headline_label.text()
+    assert expected_out.name in pages_tab.result_output_label.text()
+
+    assert pages_tab.warnings_label.isVisible()
+    warnings_text = pages_tab.warnings_label.text()
+    assert strings.get("warning_digital_signature") in warnings_text
+    assert strings.get("warning_encryption_removed") in warnings_text
+    assert strings.get("warning_pdfa") in warnings_text
+
+    with pikepdf.open(expected_out) as out_pdf:
+        assert len(out_pdf.pages) == 3
+        assert b"PG_THREE" in out_pdf.pages[0].Contents.read_bytes()
+        assert b"PG_ZERO" in out_pdf.pages[1].Contents.read_bytes()
+        assert b"PG_TWO" in out_pdf.pages[2].Contents.read_bytes()
+        assert int(out_pdf.pages[0].obj.get("/Rotate", 0)) == 270
+        assert int(out_pdf.pages[1].obj.get("/Rotate", 0)) == 270
+        assert int(out_pdf.pages[2].obj.get("/Rotate", 0)) == 0
+
+    window.close()
+
+
+def test_window_close_while_saving_pages_cancels_cooperatively_without_terminate(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    many_pages_pdf = _make_labeled_ui_pdf(
+        tmp_path / "many_edit.pdf",
+        [f"ED_{i}" for i in range(1, 30)],
+    )
+    out_dir = tmp_path / "pages_close_out"
+    out_dir.mkdir()
+
+    window = MainWindow()
+    window.show()
+    window.tab_widget.setCurrentIndex(3)
+    pages_tab = window.pages_tab
+    pages_tab.load_pdf(many_pages_pdf, auto_start_thumbnails=False)
+    pages_tab.set_output_directory(out_dir)
+
+    with patch.object(QThread, "terminate") as mock_terminate:
+        pages_tab.start_save()
+        assert window.is_running()
+        assert not window.tab_widget.isTabEnabled(0)
+        assert not window.tab_widget.isTabEnabled(1)
+        assert not window.tab_widget.isTabEnabled(2)
+
+        window.close()
+
+        loop = QEventLoop()
+        if pages_tab._thread is not None:
+            pages_tab._thread.finished.connect(loop.quit)
             QTimer.singleShot(10_000, loop.quit)
             loop.exec()
         qapp.processEvents()
