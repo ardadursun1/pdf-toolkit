@@ -76,3 +76,16 @@ class InvalidPageRangeError(PdfToolkitError):
     ) -> None:
         super().__init__(path, message)
         self.reason = message
+
+
+class InvalidPageEditError(PdfToolkitError):
+    """A page edit specification (empty list, bad/duplicate index, or invalid rotation)."""
+
+    def __init__(
+        self,
+        message: str = "Invalid page edit specification",
+        *,
+        path: Path = Path(),
+    ) -> None:
+        super().__init__(path, message)
+        self.reason = message

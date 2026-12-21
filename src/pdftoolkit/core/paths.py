@@ -7,6 +7,7 @@ from pdftoolkit.core.errors import PdfWriteError
 
 PDF_SUFFIX = ".pdf"
 MERGED_TAG = "merged"
+EDITED_TAG = "edited"
 MAX_NUMBERED_CANDIDATES = 10_000
 WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -72,6 +73,19 @@ def default_split_output_path(
         output_dir: Optional target folder; defaults to ``source.parent``.
     """
     default_path = default_output_path(Path(source), suffix)
+    if output_dir is None:
+        return default_path
+    return Path(output_dir) / default_path.name
+
+
+def default_edited_output_path(source: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<stem>_edited.pdf`` in ``output_dir`` or next to ``source``.
+
+    Args:
+        source: The input PDF file whose stem is used for naming.
+        output_dir: Optional target folder; defaults to ``source.parent``.
+    """
+    default_path = default_output_path(Path(source), EDITED_TAG)
     if output_dir is None:
         return default_path
     return Path(output_dir) / default_path.name

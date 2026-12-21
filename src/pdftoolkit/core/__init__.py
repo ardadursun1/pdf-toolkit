@@ -6,6 +6,7 @@ from pdftoolkit.core.errors import (
     CorruptedPdfError,
     EncryptedPdfError,
     InsufficientFilesError,
+    InvalidPageEditError,
     InvalidPageRangeError,
     PdfAccessError,
     PdfNotFoundError,
@@ -14,6 +15,7 @@ from pdftoolkit.core.errors import (
 )
 from pdftoolkit.core.info import PdfInfo, get_pdf_info
 from pdftoolkit.core.merge import MergeResult, merge_pdfs
+from pdftoolkit.core.pages import PageEditResult, PageSpec, edit_pdf_pages
 from pdftoolkit.core.placement import (
     ImagePlacement,
     collect_image_placements,
@@ -32,8 +34,11 @@ __all__ = [
     "EncryptedPdfError",
     "ImagePlacement",
     "InsufficientFilesError",
+    "InvalidPageEditError",
     "InvalidPageRangeError",
     "MergeResult",
+    "PageEditResult",
+    "PageSpec",
     "PdfAccessError",
     "PdfInfo",
     "PdfNotFoundError",
@@ -46,6 +51,7 @@ __all__ = [
     "compute_ref_dpi",
     "ctm_actual_dpi",
     "ctm_placed_size_points",
+    "edit_pdf_pages",
     "get_pdf_info",
     "merge_pdfs",
     "multiply_ctm",

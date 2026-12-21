@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from pdftoolkit.core.paths import (
+    default_edited_output_path,
     default_merged_output_path,
     default_output_path,
     default_split_output_path,
@@ -135,5 +136,36 @@ def test_default_split_output_path_default_dir_custom_dir_and_reserved_names(
             reserve_output_path(bad_target)
 
     reserved_stem_target = default_split_output_path(tmp_path / "CON.v1.pdf", "page_1")
+    with pytest.raises(PdfWriteError):
+        reserve_output_path(reserved_stem_target)
+
+
+def test_default_edited_output_path_default_dir_custom_dir_and_reserved_names(
+    tmp_path: Path,
+) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    src = tmp_path / "Sunum Taslağı.PDF"
+    custom_dir = tmp_path / "duzenlenen"
+    custom_dir.mkdir()
+
+    default_target = default_edited_output_path(src)
+    custom_target = default_edited_output_path(src, custom_dir)
+    assert default_target == tmp_path / "Sunum Taslağı_edited.pdf"
+    assert custom_target == custom_dir / "Sunum Taslağı_edited.pdf"
+
+    # Collision numbering via reserve_output_path
+    first_reserved = reserve_output_path(custom_target)
+    second_reserved = reserve_output_path(custom_target)
+    assert first_reserved == custom_dir / "Sunum Taslağı_edited.pdf"
+    assert second_reserved == custom_dir / "Sunum Taslağı_edited (1).pdf"
+
+    # Reserved Windows device names in output_dir or stem-before-dot are rejected
+    for bad_dir_name in ("NUL", "CON.pdf", "aux", "LPT1"):
+        bad_target = default_edited_output_path(src, tmp_path / bad_dir_name)
+        with pytest.raises(PdfWriteError):
+            reserve_output_path(bad_target)
+
+    reserved_stem_target = default_edited_output_path(tmp_path / "CON.draft.pdf")
     with pytest.raises(PdfWriteError):
         reserve_output_path(reserved_stem_target)
