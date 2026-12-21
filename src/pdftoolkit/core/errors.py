@@ -63,3 +63,16 @@ class InsufficientFilesError(PdfToolkitError):
     def __init__(self, path: Path = Path(), min_files: int = 2) -> None:
         super().__init__(path, f"At least {min_files} PDF files are required")
         self.min_files = min_files
+
+
+class InvalidPageRangeError(PdfToolkitError):
+    """A page range specification or page-chunk size is invalid or out of bounds."""
+
+    def __init__(
+        self,
+        message: str = "Invalid page range specification",
+        *,
+        path: Path = Path(),
+    ) -> None:
+        super().__init__(path, message)
+        self.reason = message

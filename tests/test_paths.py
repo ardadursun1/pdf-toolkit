@@ -5,6 +5,7 @@ import pytest
 from pdftoolkit.core.paths import (
     default_merged_output_path,
     default_output_path,
+    default_split_output_path,
     next_available_path,
     reserve_output_path,
 )
@@ -104,3 +105,35 @@ def test_default_merged_output_path_uses_first_source_dir_or_custom_dir(tmp_path
 
     assert default_merged_output_path(first) == tmp_path / "Chapter 1_merged.pdf"
     assert default_merged_output_path(first, custom_dir) == custom_dir / "Chapter 1_merged.pdf"
+
+
+def test_default_split_output_path_default_dir_custom_dir_and_reserved_names(
+    tmp_path: Path,
+) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    src = tmp_path / "Rapor 2026.PDF"
+    custom_dir = tmp_path / "parcalar"
+    custom_dir.mkdir()
+
+    # Default folder (source.parent) and custom folder
+    default_target = default_split_output_path(src, "pages_1-3")
+    custom_target = default_split_output_path(src, "page_01", custom_dir)
+    assert default_target == tmp_path / "Rapor 2026_pages_1-3.pdf"
+    assert custom_target == custom_dir / "Rapor 2026_page_01.pdf"
+
+    # Collision numbering via reserve_output_path
+    first_reserved = reserve_output_path(custom_target)
+    second_reserved = reserve_output_path(custom_target)
+    assert first_reserved == custom_dir / "Rapor 2026_page_01.pdf"
+    assert second_reserved == custom_dir / "Rapor 2026_page_01 (1).pdf"
+
+    # Reserved Windows device name in output_dir or stem-before-dot is rejected
+    for bad_dir_name in ("NUL", "CON.pdf", "aux", "COM1"):
+        bad_target = default_split_output_path(src, "page_1", tmp_path / bad_dir_name)
+        with pytest.raises(PdfWriteError):
+            reserve_output_path(bad_target)
+
+    reserved_stem_target = default_split_output_path(tmp_path / "CON.v1.pdf", "page_1")
+    with pytest.raises(PdfWriteError):
+        reserve_output_path(reserved_stem_target)

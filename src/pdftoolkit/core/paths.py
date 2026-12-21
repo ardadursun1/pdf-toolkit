@@ -29,6 +29,13 @@ def is_reserved_windows_name(path: Path) -> bool:
     return stem_before_first_dot.upper() in WINDOWS_RESERVED_NAMES
 
 
+def has_reserved_windows_component(path: Path) -> bool:
+    """Return ``True`` if ``path`` or any of its directory components is a Windows device name."""
+    if is_reserved_windows_name(path):
+        return True
+    return any(is_reserved_windows_name(Path(part)) for part in path.parts)
+
+
 def default_output_path(source: Path, tag: str) -> Path:
     """Return ``<dir>/<stem>_<tag>.pdf`` next to ``source``.
 
@@ -47,6 +54,24 @@ def default_merged_output_path(first_source: Path, output_dir: Path | None = Non
         output_dir: Optional target folder; defaults to ``first_source.parent``.
     """
     default_path = default_output_path(Path(first_source), MERGED_TAG)
+    if output_dir is None:
+        return default_path
+    return Path(output_dir) / default_path.name
+
+
+def default_split_output_path(
+    source: Path,
+    suffix: str,
+    output_dir: Path | None = None,
+) -> Path:
+    """Return ``<dir>/<stem>_<suffix>.pdf`` in ``output_dir`` or next to ``source``.
+
+    Args:
+        source: The input PDF file whose stem is used for naming.
+        suffix: Split part tag such as ``"page_01"`` or ``"pages_1-3"``.
+        output_dir: Optional target folder; defaults to ``source.parent``.
+    """
+    default_path = default_output_path(Path(source), suffix)
     if output_dir is None:
         return default_path
     return Path(output_dir) / default_path.name
@@ -85,10 +110,10 @@ def reserve_output_path(desired: Path) -> Path:
         FileExistsError: All numbered candidates are taken.
         OSError: The directory is missing or not writable.
     """
-    if is_reserved_windows_name(desired):
+    if has_reserved_windows_component(desired):
         raise PdfWriteError(desired)
     for candidate in _candidates(desired):
-        if is_reserved_windows_name(candidate):
+        if has_reserved_windows_component(candidate):
             raise PdfWriteError(candidate)
         try:
             with candidate.open("x"):

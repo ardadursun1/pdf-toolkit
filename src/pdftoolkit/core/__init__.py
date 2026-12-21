@@ -6,6 +6,7 @@ from pdftoolkit.core.errors import (
     CorruptedPdfError,
     EncryptedPdfError,
     InsufficientFilesError,
+    InvalidPageRangeError,
     PdfAccessError,
     PdfNotFoundError,
     PdfToolkitError,
@@ -21,6 +22,7 @@ from pdftoolkit.core.placement import (
     ctm_placed_size_points,
     multiply_ctm,
 )
+from pdftoolkit.core.split import SplitMode, SplitResult, parse_page_ranges, split_pdf
 
 __all__ = [
     "CancelledError",
@@ -30,12 +32,15 @@ __all__ = [
     "EncryptedPdfError",
     "ImagePlacement",
     "InsufficientFilesError",
+    "InvalidPageRangeError",
     "MergeResult",
     "PdfAccessError",
     "PdfInfo",
     "PdfNotFoundError",
     "PdfToolkitError",
     "PdfWriteError",
+    "SplitMode",
+    "SplitResult",
     "collect_image_placements",
     "compress_pdf",
     "compute_ref_dpi",
@@ -44,4 +49,6 @@ __all__ = [
     "get_pdf_info",
     "merge_pdfs",
     "multiply_ctm",
+    "parse_page_ranges",
+    "split_pdf",
 ]
