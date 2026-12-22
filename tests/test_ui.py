@@ -22,6 +22,7 @@ from pdftoolkit.core import (
     InsufficientFilesError,
     InvalidPageEditError,
     InvalidPageRangeError,
+    InvalidTargetSizeError,
     MergeResult,
     PageSpec,
     PdfWriteError,
@@ -30,10 +31,12 @@ from pdftoolkit.core import (
 )
 from pdftoolkit.ui.main_window import MainWindow
 from pdftoolkit.ui.worker import (
+    BatchCompressionWorker,
     CompressionWorker,
     MergeWorker,
     PageEditWorker,
     SplitWorker,
+    TargetSizeWorker,
     ThumbnailWorker,
 )
 
@@ -48,7 +51,14 @@ def qapp() -> QApplication:
 
 
 def _run_worker_in_thread(
-    worker: CompressionWorker | MergeWorker | SplitWorker | PageEditWorker,
+    worker: (
+        CompressionWorker
+        | TargetSizeWorker
+        | BatchCompressionWorker
+        | MergeWorker
+        | SplitWorker
+        | PageEditWorker
+    ),
     cancel_on_first_progress: bool = False,
     timeout_ms: int = 10_000,
 ) -> dict[str, list[object]]:
@@ -279,18 +289,32 @@ def test_window_multiple_files_drop_takes_first_and_shows_notice(
 
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(first_pdf)), QUrl.fromLocalFile(str(second_pdf))])
-    drop_event = QDropEvent(
+
+    # Single-file DropArea (multiple=False, e.g. SplitTab) takes first PDF and shows notice.
+    split_drop = QDropEvent(
         QPointF(10.0, 10.0),
         Qt.DropAction.CopyAction,
         mime,
         Qt.MouseButton.LeftButton,
         Qt.KeyboardModifier.NoModifier,
     )
-    window.drop_area.dropEvent(drop_event)
+    window.split_tab.drop_area.dropEvent(split_drop)
+    assert window.split_tab.current_pdf is not None
+    assert window.split_tab.current_pdf.path == first_pdf
+    assert strings.get("single_file_notice") in window.split_tab.drop_area.status_text()
 
+    # CompressTab DropArea (multiple=True) queues both dropped PDFs for batch compression.
+    compress_drop = QDropEvent(
+        QPointF(10.0, 10.0),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    window.drop_area.dropEvent(compress_drop)
     assert window.current_pdf is not None
     assert window.current_pdf.path == first_pdf
-    assert strings.get("single_file_notice") in window.drop_area.status_text()
+    assert window.compress_tab.queued_paths == (first_pdf, second_pdf)
 
 
 def test_window_disables_controls_while_running_and_reenables_on_finish(
@@ -1653,3 +1677,405 @@ def test_window_close_while_saving_pages_cancels_cooperatively_without_terminate
         mock_terminate.assert_not_called()
         assert not window.is_running()
         assert not list(out_dir.glob(".*.tmp"))
+
+
+# --- Phase 4 Step 2: Target-size & Batch Compression UI tests -------------------
+
+
+def _make_flagged_image_pdf(src_image_pdf: Path, dst: Path) -> Path:
+    """Attach a digital signature, owner password, and PDF/A-1 metadata to an image PDF."""
+    with pikepdf.open(src_image_pdf) as pdf:
+        sig_val = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Sig,
+                Filter=pikepdf.Name("/Adobe.PPKLite"),
+                ByteRange=[0, 10, 20, 30],
+            )
+        )
+        sig_field = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                FT=pikepdf.Name.Sig,
+                T="SigCompress",
+                V=sig_val,
+                Rect=[0, 0, 0, 0],
+            )
+        )
+        pdf.pages[0].Annots = pikepdf.Array([sig_field])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([sig_field]), SigFlags=3)
+
+        xmp = (
+            b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">'
+            b"<pdfaid:part>1</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
+            b"</rdf:Description></rdf:RDF><?xpacket end='w'?>"
+        )
+        meta = pdf.make_stream(xmp)
+        meta.Type = pikepdf.Name.Metadata
+        meta.Subtype = pikepdf.Name.XML
+        pdf.Root.Metadata = meta
+
+        pdf.save(
+            dst,
+            object_stream_mode=pikepdf.ObjectStreamMode.disable,
+            encryption=pikepdf.Encryption(
+                user="",
+                owner="owner-secret",
+                allow=pikepdf.Permissions(extract=False),
+            ),
+        )
+    return dst
+
+
+def test_compress_tab_target_size_radio_toggles_spinbox_unit_and_byte_math(
+    qapp: QApplication,
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    tab = window.compress_tab
+
+    # Default state: MEDIUM checked, target size spinbox & unit combo disabled
+    assert tab.radio_medium.isChecked()
+    assert not tab.is_target_size_mode()
+    assert not tab.target_size_spinbox.isEnabled()
+    assert not tab.target_unit_combo.isEnabled()
+    assert tab.target_size_spinbox.minimum() == pytest.approx(0.1)
+    assert tab.target_size_spinbox.maximum() == pytest.approx(10000.0)
+    assert tab.target_size_spinbox.decimals() == 1
+    assert tab.target_size_spinbox.value() == pytest.approx(2.0)
+    assert tab.target_unit_combo.currentData() == "MB"
+
+    # Selecting Target Size enables spinbox & unit combo and computes exact bytes
+    tab.radio_target_size.setChecked(True)
+    assert tab.is_target_size_mode()
+    assert tab.target_size_spinbox.isEnabled()
+    assert tab.target_unit_combo.isEnabled()
+    assert tab.target_size_bytes() == 2 * 1024 * 1024
+
+    tab.set_target_size_mode(1.5, "MB")
+    assert tab.target_size_bytes() == int(round(1.5 * 1024 * 1024))
+
+    tab.set_target_size_mode(250.0, "KB")
+    assert tab.target_unit_combo.currentData() == "KB"
+    assert tab.target_size_bytes() == 250 * 1024
+
+    # Switching back to any preset disables target controls
+    for preset in (CompressionPreset.LOW, CompressionPreset.HIGH, CompressionPreset.MEDIUM):
+        tab.set_selected_preset(preset)
+        assert not tab.is_target_size_mode()
+        assert not tab.target_size_spinbox.isEnabled()
+        assert not tab.target_unit_combo.isEnabled()
+
+
+def test_target_size_worker_and_tab_end_to_end_met_under_unreachable_and_warnings(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+
+    # Worker error forwarding on invalid target_bytes
+    bad_worker = TargetSizeWorker(
+        source=fixtures_dir / "image_large_rgb.pdf",
+        target_bytes=0,
+        output=tmp_path / "never.pdf",
+    )
+    bad_events = _run_worker_in_thread(bad_worker)
+    assert len(bad_events["failed"]) == 1
+    assert isinstance(bad_events["failed"][0], InvalidTargetSizeError)
+
+    flagged_src = _make_flagged_image_pdf(
+        fixtures_dir / "image_large_rgb.pdf",
+        tmp_path / "flagged_image.pdf",
+    )
+    out_dir = tmp_path / "target_ui_out"
+    out_dir.mkdir()
+
+    window = MainWindow()
+    window.show()
+    tab = window.compress_tab
+
+    def run_and_wait() -> None:
+        tab.start_compression()
+        loop = QEventLoop()
+        assert tab._thread is not None
+        tab._thread.finished.connect(loop.quit)
+        QTimer.singleShot(15_000, loop.quit)
+        loop.exec()
+        qapp.processEvents()
+
+    # 1) Target met (80 KB) + integrity warnings
+    tab.load_pdf(flagged_src)
+    tab.set_output_directory(out_dir)
+    tab.set_target_size_mode(80.0, "KB")
+    run_and_wait()
+
+    out_met = out_dir / "flagged_image_compressed.pdf"
+    assert out_met.is_file()
+    assert out_met.stat().st_size <= 80 * 1024
+    assert tab.result_group.isVisible()
+    assert tab.show_in_folder_button.isVisible()
+    assert "DPI" in tab.result_size_label.text()
+    assert out_met.name in tab.result_size_label.text()
+    assert tab.warnings_label.isVisible()
+    w_text = tab.warnings_label.text()
+    assert strings.get("warning_digital_signature") in w_text
+    assert strings.get("warning_encryption_removed") in w_text
+    assert strings.get("warning_pdfa") in w_text
+
+    # 2) Already under target (10 MB) -> no new file created, warnings & folder button hidden
+    under_dir = tmp_path / "under_out"
+    under_dir.mkdir()
+    tab.load_pdf(flagged_src)
+    tab.set_output_directory(under_dir)
+    tab.set_target_size_mode(10.0, "MB")
+    run_and_wait()
+
+    assert list(under_dir.iterdir()) == []
+    assert tab.result_group.isVisible()
+    assert not tab.show_in_folder_button.isVisible()
+    assert not tab.warnings_label.isVisible()
+    assert "≤" in tab.result_headline_label.text()
+
+    # 3) Unreachable tiny target (0.1 KB) -> floor (72 DPI / Q45) applied, best effort saved
+    floor_dir = tmp_path / "floor_out"
+    floor_dir.mkdir()
+    tab.load_pdf(fixtures_dir / "image_large_rgb.pdf")
+    tab.set_output_directory(floor_dir)
+    tab.set_target_size_mode(0.1, "KB")
+    run_and_wait()
+
+    floor_out = floor_dir / "image_large_rgb_compressed.pdf"
+    assert floor_out.is_file()
+    assert tab.result_group.isVisible()
+    assert tab.show_in_folder_button.isVisible()
+    assert "72 DPI / Q45" in tab.result_headline_label.text()
+    assert "72 DPI / JPEG Q45" in tab.result_size_label.text()
+    window.close()
+
+
+def test_compress_tab_multi_queue_add_folder_remove_clear_and_invalid_drops(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    window = MainWindow()
+    window.show()
+    tab = window.compress_tab
+
+    # Empty folder via Add Folder button shows notice without crashing
+    empty_dir = tmp_path / "empty_folder"
+    empty_dir.mkdir()
+    with patch.object(QFileDialog, "getExistingDirectory", return_value=str(empty_dir)):
+        tab.add_folder_button.click()
+    assert tab.queued_paths == ()
+    assert tab.drop_area.is_error_status()
+    assert tab.drop_area.status_text() == strings.get("compress_empty_folder_notice")
+    assert not tab.compress_button.isEnabled()
+
+    # Folder containing 2 PDFs (unsorted names), a .txt file, and a FakeSub.pdf directory
+    mixed_dir = tmp_path / "mixed_folder"
+    mixed_dir.mkdir()
+    zeta_pdf = mixed_dir / "zeta.pdf"
+    alpha_pdf = mixed_dir / "Alpha.PDF"
+    zeta_pdf.write_bytes((fixtures_dir / "text_3_pages.pdf").read_bytes())
+    alpha_pdf.write_bytes((fixtures_dir / "image_large_rgb.pdf").read_bytes())
+    (mixed_dir / "readme.txt").write_text("ignore", encoding="utf-8")
+    (mixed_dir / "FakeSub.pdf").mkdir()
+
+    with patch.object(QFileDialog, "getExistingDirectory", return_value=str(mixed_dir)):
+        tab.add_folder_button.click()
+
+    # Added alphabetically (Alpha.PDF, zeta.pdf) and multi-file queue container is visible
+    assert tab.queued_paths == (alpha_pdf, zeta_pdf)
+    assert tab.queue_container.isVisible()
+    assert tab.queue_list.count() == 2
+    assert tab.compress_button.isEnabled()
+
+    # Add a 3rd PDF via add_pdfs
+    third_pdf = fixtures_dir / "image_jpeg_mixed.pdf"
+    tab.add_pdfs([third_pdf])
+    assert tab.queued_paths == (alpha_pdf, zeta_pdf, third_pdf)
+    assert tab.queue_list.count() == 3
+
+    # Remove middle item -> 2 items remain, queue container stays visible
+    tab.queue_list.setCurrentRow(1)
+    tab.remove_selected_button.click()
+    assert tab.queued_paths == (alpha_pdf, third_pdf)
+    assert tab.queue_container.isVisible()
+
+    # Remove another item -> 1 item remains, collapses back to single-file summary view
+    tab.queue_list.setCurrentRow(1)
+    tab.remove_selected_button.click()
+    assert tab.queued_paths == (alpha_pdf,)
+    assert not tab.queue_container.isVisible()
+    assert alpha_pdf.name in tab.drop_area.status_text()
+
+    # Clear queue resets everything
+    tab.clear_queue_button.click()
+    assert tab.queued_paths == ()
+    assert tab.current_pdf is None
+    assert not tab.compress_button.isEnabled()
+
+    # Dropping .txt and FakeFolder.pdf directory onto DropArea(multiple=True) is still rejected
+    txt_file = tmp_path / "bad.txt"
+    txt_file.write_text("not pdf", encoding="utf-8")
+    fake_pdf_dir = tmp_path / "FakeFolder.pdf"
+    fake_pdf_dir.mkdir()
+
+    for invalid_target in (txt_file, fake_pdf_dir):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(invalid_target))])
+        drop_event = QDropEvent(
+            QPointF(10.0, 10.0),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        tab.drop_area.dropEvent(drop_event)
+        assert tab.queued_paths == ()
+        assert tab.drop_area.is_error_status()
+        assert tab.drop_area.status_text() == strings.get("error_not_pdf")
+
+    window.close()
+
+
+def test_batch_compression_worker_and_tab_preset_and_target_modes_with_error_isolation(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    signed_valid = _make_flagged_image_pdf(
+        fixtures_dir / "image_large_rgb.pdf",
+        tmp_path / "valid_signed.pdf",
+    )
+    second_valid = tmp_path / "valid_mixed.pdf"
+    second_valid.write_bytes((fixtures_dir / "image_jpeg_mixed.pdf").read_bytes())
+
+    window = MainWindow()
+    window.show()
+    tab = window.compress_tab
+
+    def run_and_wait() -> None:
+        tab.start_compression()
+        loop = QEventLoop()
+        assert tab._thread is not None
+        tab._thread.finished.connect(loop.quit)
+        QTimer.singleShot(20_000, loop.quit)
+        loop.exec()
+        qapp.processEvents()
+
+    # 1) Preset mode batch with mixed valid + corrupted + encrypted files
+    out_preset = tmp_path / "batch_preset_out"
+    out_preset.mkdir()
+    tab.add_pdfs(
+        [
+            signed_valid,
+            fixtures_dir / "corrupted.pdf",
+            fixtures_dir / "encrypted.pdf",
+            second_valid,
+        ]
+    )
+    tab.set_output_directory(out_preset)
+    tab.set_selected_preset(CompressionPreset.HIGH)
+    run_and_wait()
+
+    assert (out_preset / "valid_signed_compressed.pdf").is_file()
+    assert (out_preset / "valid_mixed_compressed.pdf").is_file()
+    assert tab.result_group.isVisible()
+    assert tab.batch_files_text.isVisible()
+    headline = tab.result_headline_label.text()
+    assert "2" in headline  # 2 succeeded & 2 failed
+    per_file_text = tab.batch_files_text.toPlainText()
+    assert "valid_signed.pdf" in per_file_text
+    assert "corrupted.pdf" in per_file_text
+    assert "encrypted.pdf" in per_file_text
+    assert "valid_mixed.pdf" in per_file_text
+    assert tab.warnings_label.isVisible()
+    assert strings.get("warning_digital_signature") in tab.warnings_label.text()
+
+    # 2) Target-size mode batch (45 KB ceiling)
+    out_target = tmp_path / "batch_target_out"
+    out_target.mkdir()
+    tab.clear_files()
+    tab.add_pdfs([signed_valid, fixtures_dir / "corrupted.pdf", second_valid])
+    tab.set_output_directory(out_target)
+    tab.set_target_size_mode(45.0, "KB")
+    run_and_wait()
+
+    out_1 = out_target / "valid_signed_compressed.pdf"
+    out_2 = out_target / "valid_mixed_compressed.pdf"
+    assert out_1.is_file() and out_1.stat().st_size <= 45 * 1024
+    assert out_2.is_file() and out_2.stat().st_size <= 45 * 1024
+    assert tab.batch_files_text.isVisible()
+    assert "corrupted.pdf" in tab.batch_files_text.toPlainText()
+    window.close()
+
+
+def test_window_locks_tabs_and_cancels_cooperatively_on_close_for_target_and_batch_workers(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+
+    # A) Close while TargetSizeWorker is active
+    target_out_dir = tmp_path / "target_cancel_dir"
+    target_out_dir.mkdir()
+    win_target = MainWindow()
+    win_target.show()
+    win_target.compress_tab.load_pdf(fixtures_dir / "image_multipage.pdf")
+    win_target.compress_tab.set_output_directory(target_out_dir)
+    win_target.compress_tab.set_target_size_mode(50.0, "KB")
+
+    with patch.object(QThread, "terminate") as mock_terminate_a:
+        win_target.start_compression()
+        assert win_target.is_running()
+        assert not win_target.tab_widget.isTabEnabled(1)
+        assert not win_target.tab_widget.isTabEnabled(2)
+        assert not win_target.tab_widget.isTabEnabled(3)
+        assert not win_target.tab_widget.tabBar().isEnabled()
+
+        win_target.close()
+        loop_a = QEventLoop()
+        if win_target.compress_tab._thread is not None:
+            win_target.compress_tab._thread.finished.connect(loop_a.quit)
+            QTimer.singleShot(15_000, loop_a.quit)
+            loop_a.exec()
+        qapp.processEvents()
+
+        mock_terminate_a.assert_not_called()
+        assert not win_target.is_running()
+        assert not list(target_out_dir.glob(".*.tmp"))
+
+    # B) Close while BatchCompressionWorker is active
+    batch_out_dir = tmp_path / "batch_cancel_dir"
+    batch_out_dir.mkdir()
+    win_batch = MainWindow()
+    win_batch.show()
+    win_batch.compress_tab.add_pdfs(
+        [
+            fixtures_dir / "image_multipage.pdf",
+            fixtures_dir / "image_striped.pdf",
+            fixtures_dir / "image_large_rgb.pdf",
+        ]
+    )
+    win_batch.compress_tab.set_output_directory(batch_out_dir)
+    win_batch.compress_tab.set_target_size_mode(60.0, "KB")
+
+    with patch.object(QThread, "terminate") as mock_terminate_b:
+        win_batch.start_compression()
+        assert win_batch.is_running()
+        assert not win_batch.tab_widget.isTabEnabled(1)
+        assert not win_batch.tab_widget.isTabEnabled(2)
+        assert not win_batch.tab_widget.isTabEnabled(3)
+        assert not win_batch.tab_widget.tabBar().isEnabled()
+
+        win_batch.close()
+        loop_b = QEventLoop()
+        if win_batch.compress_tab._thread is not None:
+            win_batch.compress_tab._thread.finished.connect(loop_b.quit)
+            QTimer.singleShot(15_000, loop_b.quit)
+            loop_b.exec()
+        qapp.processEvents()
+
+        mock_terminate_b.assert_not_called()
+        assert not win_batch.is_running()
+        assert not list(batch_out_dir.glob(".*.tmp"))

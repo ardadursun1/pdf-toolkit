@@ -7,6 +7,7 @@ from pdftoolkit.core import (
     InsufficientFilesError,
     InvalidPageEditError,
     InvalidPageRangeError,
+    InvalidTargetSizeError,
     PdfAccessError,
     PdfNotFoundError,
     PdfToolkitError,
@@ -22,6 +23,7 @@ ERROR_KEYS: dict[type[PdfToolkitError], str] = {
     InsufficientFilesError: "error_insufficient_files",
     InvalidPageRangeError: "error_invalid_page_range",
     InvalidPageEditError: "error_invalid_page_edit",
+    InvalidTargetSizeError: "error_invalid_target_size",
 }
 
 _SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")

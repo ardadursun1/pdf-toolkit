@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtGui import QImage
 
 from pdftoolkit.core import (
+    BatchCompressionResult,
     CancelledError,
     CompressionPreset,
     CompressionResult,
@@ -19,7 +20,10 @@ from pdftoolkit.core import (
     PageSpec,
     SplitMode,
     SplitResult,
+    TargetSizeResult,
+    compress_batch,
     compress_pdf,
+    compress_to_target_size,
     edit_pdf_pages,
     merge_pdfs,
     split_pdf,
@@ -95,6 +99,154 @@ class CompressionWorker(QObject):
                 self._source,
                 preset=self._preset,
                 output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class TargetSizeWorker(QObject):
+    """Runs ``compress_to_target_size`` on a worker ``QThread`` via Qt signals."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        target_bytes: int,
+        *,
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._target_bytes = target_bytes
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def target_bytes(self) -> int:
+        """Requested target byte ceiling."""
+        return self._target_bytes
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation of the running target-size job."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``compress_to_target_size`` and emit completion/error signals."""
+        try:
+            result: TargetSizeResult = compress_to_target_size(
+                self._source,
+                self._target_bytes,
+                output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class BatchCompressionWorker(QObject):
+    """Runs ``compress_batch`` on a worker ``QThread`` via Qt signals."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        sources: Sequence[Path],
+        *,
+        preset: CompressionPreset = CompressionPreset.MEDIUM,
+        target_bytes: int | None = None,
+        output_dir: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._sources: tuple[Path, ...] = tuple(Path(s) for s in sources)
+        self._preset = preset
+        self._target_bytes = target_bytes
+        self._output_dir = Path(output_dir) if output_dir is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def sources(self) -> tuple[Path, ...]:
+        """Queued input PDF paths."""
+        return self._sources
+
+    @property
+    def preset(self) -> CompressionPreset:
+        """Selected compression preset when ``target_bytes`` is ``None``."""
+        return self._preset
+
+    @property
+    def target_bytes(self) -> int | None:
+        """Optional target byte ceiling applied to each file in the batch."""
+        return self._target_bytes
+
+    @property
+    def output_dir(self) -> Path | None:
+        """Custom destination folder, or ``None`` for per-source parent folders."""
+        return self._output_dir
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation of the running batch compression job."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``compress_batch`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: BatchCompressionResult = compress_batch(
+                self._sources,
+                preset=self._preset,
+                target_bytes=self._target_bytes,
+                output_dir=self._output_dir,
                 progress=self._on_progress,
                 is_cancelled=self.is_cancelled,
             )

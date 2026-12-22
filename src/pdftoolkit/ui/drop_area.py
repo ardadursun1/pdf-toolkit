@@ -54,9 +54,14 @@ class DropArea(QFrame):
         *,
         multiple: bool = False,
         min_height: int = 150,
+        dialog_title_key: str | None = None,
+        compact: bool = False,
     ) -> None:
         super().__init__(parent)
         self._multiple = multiple
+        self._dialog_title_key = dialog_title_key or (
+            "merge_file_dialog_title" if multiple else "file_dialog_title"
+        )
         self.setObjectName("dropArea")
         self.setAcceptDrops(True)
         self.setStyleSheet(_STYLE_SHEET)
@@ -83,12 +88,15 @@ class DropArea(QFrame):
         self._status_label.setVisible(False)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
+        v_pad = 8 if compact else 14
+        gap_1 = 3 if compact else 6
+        gap_2 = 4 if compact else 8
+        layout.setContentsMargins(16, v_pad, 16, v_pad)
         layout.addStretch()
         layout.addWidget(self._hint_label)
-        layout.addSpacing(6)
+        layout.addSpacing(gap_1)
         layout.addWidget(self._browse_button, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addSpacing(8)
+        layout.addSpacing(gap_2)
         layout.addWidget(self._status_label)
         layout.addStretch()
 
@@ -169,7 +177,7 @@ class DropArea(QFrame):
         if self._multiple:
             file_names, _ = QFileDialog.getOpenFileNames(
                 self,
-                strings.get("merge_file_dialog_title"),
+                strings.get(self._dialog_title_key),
                 "",
                 strings.get("file_dialog_filter"),
             )
@@ -179,7 +187,7 @@ class DropArea(QFrame):
 
         file_name, _ = QFileDialog.getOpenFileName(
             self,
-            strings.get("file_dialog_title"),
+            strings.get(self._dialog_title_key),
             "",
             strings.get("file_dialog_filter"),
         )

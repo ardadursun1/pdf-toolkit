@@ -28,6 +28,59 @@ _STRINGS: dict[str, dict[str, str]] = {
         "preset_low_label": "Low — High quality, modest reduction (200 DPI)",
         "preset_medium_label": "Medium — Balanced quality and size (150 DPI)",
         "preset_high_label": "High — Smallest size, softer images (100 DPI)",
+        "preset_target_size_label": "Target size:",
+        "unit_mb": "MB",
+        "unit_kb": "KB",
+        "compress_file_dialog_title": "Choose PDF files to compress",
+        "compress_add_pdfs_button": "Add PDFs…",
+        "compress_add_folder_button": "Add Folder…",
+        "compress_folder_dialog_title": "Choose a folder containing PDF files",
+        "compress_empty_folder_notice": "No PDF files were found in the selected folder.",
+        "compress_queue_summary": "{files} files queued · Total {size}",
+        "compress_queue_item_valid": "{index}. {name} — {pages} pages · {size}",
+        "compress_queue_item_invalid": "{index}. {name} — {error}",
+        "compress_added_status": "Added {count} PDF file(s) to queue.",
+        "compress_partial_rejected": (
+            "Added {added} file(s); {rejected} non-PDF item(s) skipped ({last_error})"
+        ),
+        "compress_queue_has_warnings": (
+            "Queued {count} PDF file(s) ({warnings} with read issues will be reported in batch)."
+        ),
+        "compress_batch_output_same_folders": (
+            "Target: Each file's own folder (<name>_compressed.pdf)"
+        ),
+        "compress_batch_output_custom_folder": "Target folder: {path} ({count} files)",
+        "target_result_met_headline": (
+            "Target reached (≤ {target}) — Original: {original} → New: {compressed} "
+            "({savings}% saved)"
+        ),
+        "target_result_already_under_headline": (
+            "File is already under target size ({original} ≤ {target}); no new file was created."
+        ),
+        "target_result_floor_headline": (
+            "Could not reach {target} above quality floor (72 DPI / Q45) — "
+            "Best result saved: {original} → {compressed} ({savings}% saved)"
+        ),
+        "target_result_floor_skipped_headline": (
+            "Could not reach {target} and file could not be reduced further; "
+            "no new file was created."
+        ),
+        "target_result_meta": (
+            "Selected: {dpi} DPI / JPEG Q{quality} · Attempts: {attempts} · Output: {name}"
+        ),
+        "target_result_attempts_only": "Attempts: {attempts}",
+        "batch_result_summary": (
+            "Batch complete — Succeeded: {succeeded} · Skipped: {skipped} · Failed: {failed}"
+        ),
+        "batch_result_size_summary": ("Total size: {original} → {compressed} ({savings}% saved)"),
+        "batch_files_title": "Per-file results",
+        "batch_item_succeeded": ("✓ {source} → {output} ({original} → {compressed}, -{savings}%)"),
+        "batch_item_target_unmet": (
+            "⚠ {source} → {output} ({original} → {compressed}, floor 72 DPI / Q45)"
+        ),
+        "batch_item_skipped_optimized": "• {source} — Already optimized (no file created)",
+        "batch_item_skipped_under_target": "• {source} — Already under target ({size})",
+        "batch_item_failed": "✕ {source} — {error}",
         "output_group_title": "Output",
         "output_path_label": "Target: {path}",
         "output_path_placeholder": "Output path will appear here once a PDF is selected",
@@ -106,6 +159,9 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "error_invalid_page_edit": (
             "Invalid page selection or rotation. At least one valid page must remain."
+        ),
+        "error_invalid_target_size": (
+            "Invalid target size. Please enter a positive target file size."
         ),
         "error_cannot_delete_all_pages": (
             "Cannot delete all pages; at least 1 page must remain in the document."
@@ -188,6 +244,61 @@ _STRINGS: dict[str, dict[str, str]] = {
         "preset_low_label": "Düşük — Yüksek kalite, daha az küçülme (200 DPI)",
         "preset_medium_label": "Orta — Dengeli kalite ve boyut (150 DPI)",
         "preset_high_label": "Yüksek — En küçük boyut, görseller yumuşar (100 DPI)",
+        "preset_target_size_label": "Hedef boyut:",
+        "unit_mb": "MB",
+        "unit_kb": "KB",
+        "compress_file_dialog_title": "Sıkıştırılacak PDF dosyalarını seçin",
+        "compress_add_pdfs_button": "PDF ekle…",
+        "compress_add_folder_button": "Klasör ekle…",
+        "compress_folder_dialog_title": "PDF dosyalarını içeren klasörü seçin",
+        "compress_empty_folder_notice": "Seçilen klasörde PDF dosyası bulunamadı.",
+        "compress_queue_summary": "Kuyrukta {files} dosya · Toplam {size}",
+        "compress_queue_item_valid": "{index}. {name} — {pages} sayfa · {size}",
+        "compress_queue_item_invalid": "{index}. {name} — {error}",
+        "compress_added_status": "Kuyruğa {count} PDF dosyası eklendi.",
+        "compress_partial_rejected": (
+            "{added} dosya eklendi; {rejected} PDF olmayan öğe atlandı ({last_error})"
+        ),
+        "compress_queue_has_warnings": (
+            "{count} PDF kuyruğa alındı ({warnings} okunamayan dosya toplu sonuçta raporlanacak)."
+        ),
+        "compress_batch_output_same_folders": (
+            "Hedef: Her dosyanın kendi klasörü (<ad>_compressed.pdf)"
+        ),
+        "compress_batch_output_custom_folder": "Hedef klasör: {path} ({count} dosya)",
+        "target_result_met_headline": (
+            "Hedefe ulaşıldı (≤ {target}) — Orijinal: {original} → Yeni: {compressed} "
+            "(%{savings} tasarruf)"
+        ),
+        "target_result_already_under_headline": (
+            "Dosya zaten hedef boyutun altında ({original} ≤ {target}); yeni dosya oluşturulmadı."
+        ),
+        "target_result_floor_headline": (
+            "Kalite tabanı (72 DPI / Q45) üzerinde {target} hedefine ulaşılamadı — "
+            "En küçük sonuç kaydedildi: {original} → {compressed} (%{savings} tasarruf)"
+        ),
+        "target_result_floor_skipped_headline": (
+            "{target} hedefine ulaşılamadı ve dosya daha fazla küçültülemedi; "
+            "yeni dosya oluşturulmadı."
+        ),
+        "target_result_meta": (
+            "Seçilen: {dpi} DPI / JPEG Q{quality} · Deneme: {attempts} · Çıktı: {name}"
+        ),
+        "target_result_attempts_only": "Deneme: {attempts}",
+        "batch_result_summary": (
+            "Toplu işlem tamamlandı — Başarılı: {succeeded} · Atlanan: {skipped} · Hatalı: {failed}"
+        ),
+        "batch_result_size_summary": (
+            "Toplam boyut: {original} → {compressed} (%{savings} tasarruf)"
+        ),
+        "batch_files_title": "Dosya bazlı sonuçlar",
+        "batch_item_succeeded": ("✓ {source} → {output} ({original} → {compressed}, -%{savings})"),
+        "batch_item_target_unmet": (
+            "⚠ {source} → {output} ({original} → {compressed}, taban 72 DPI / Q45)"
+        ),
+        "batch_item_skipped_optimized": "• {source} — Zaten optimize (dosya oluşturulmadı)",
+        "batch_item_skipped_under_target": "• {source} — Zaten hedefin altında ({size})",
+        "batch_item_failed": "✕ {source} — {error}",
         "output_group_title": "Çıktı",
         "output_path_label": "Hedef: {path}",
         "output_path_placeholder": "PDF seçildiğinde çıktı yolu burada gösterilir",
@@ -270,6 +381,9 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "error_invalid_page_edit": (
             "Geçersiz sayfa seçimi veya döndürme açısı. Belgede en az bir sayfa kalmalıdır."
+        ),
+        "error_invalid_target_size": (
+            "Geçersiz hedef boyut. Lütfen sıfırdan büyük bir hedef boyut girin."
         ),
         "error_cannot_delete_all_pages": (
             "Tüm sayfalar silinemez; belgede en az 1 sayfa kalmalıdır."

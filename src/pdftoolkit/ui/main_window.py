@@ -41,7 +41,7 @@ QGroupBox::title {
     left: 10px;
     padding: 0 4px;
 }
-#mergeFileList, #pagesGrid {
+#compressQueueList, #mergeFileList, #pagesGrid {
     background-color: palette(base);
     color: palette(text);
     border: 1px solid palette(mid);
@@ -63,7 +63,7 @@ QGroupBox::title {
     border-radius: 6px;
     padding: 6px 10px;
 }
-#splitFilesText {
+#batchFilesText, #splitFilesText {
     background-color: palette(alternate-base);
     color: palette(window-text);
     border: 1px solid palette(mid);
