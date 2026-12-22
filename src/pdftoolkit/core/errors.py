@@ -89,3 +89,16 @@ class InvalidPageEditError(PdfToolkitError):
     ) -> None:
         super().__init__(path, message)
         self.reason = message
+
+
+class InvalidTargetSizeError(PdfToolkitError):
+    """A target byte size for compression is invalid (non-integer, bool, or <= 0)."""
+
+    def __init__(
+        self,
+        message: str = "Target size must be a positive integer number of bytes",
+        *,
+        path: Path = Path(),
+    ) -> None:
+        super().__init__(path, message)
+        self.reason = message

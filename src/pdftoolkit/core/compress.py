@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
+from typing import Protocol
 
 import pikepdf
 from PIL import Image
@@ -39,6 +40,7 @@ from PIL import Image
 from pdftoolkit.core.errors import (
     CancelledError,
     CorruptedPdfError,
+    InvalidTargetSizeError,
     PdfAccessError,
     PdfWriteError,
 )
@@ -84,6 +86,39 @@ _PDFA_PART_RE = re.compile(
     rb"""(?:<pdfaid:part\b[^>]*>\s*(\d+)\s*</pdfaid:part>|\bpdfaid:part\s*=\s*["']\s*(\d+)\s*["'])""",
     re.IGNORECASE,
 )
+
+# Ordered from highest quality to safe quality floor (never drops below 72 DPI / JPEG Q45).
+MIN_TARGET_DPI = 72
+MIN_TARGET_JPEG_QUALITY = 45
+TARGET_SIZE_CANDIDATES: tuple[tuple[int, int], ...] = (
+    (200, 85),
+    (180, 80),
+    (150, 75),
+    (130, 70),
+    (110, 65),
+    (100, 60),
+    (85, 52),
+    (MIN_TARGET_DPI, MIN_TARGET_JPEG_QUALITY),
+)
+MAX_TARGET_SIZE_ATTEMPTS = 5
+
+
+class _QualitySettings(Protocol):
+    """Protocol shared by ``CompressionPreset`` and custom ``(target_dpi, jpeg_quality)`` pairs."""
+
+    @property
+    def target_dpi(self) -> int: ...
+
+    @property
+    def jpeg_quality(self) -> int: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _CustomQuality:
+    """Custom ``(target_dpi, jpeg_quality)`` pair for target-size search steps."""
+
+    target_dpi: int
+    jpeg_quality: int
 
 
 class CompressionPreset(Enum):
@@ -145,11 +180,41 @@ class CompressionResult:
     is_pdfa: bool = False
 
     @property
+    def skipped(self) -> bool:
+        """Alias for ``already_optimized`` (``True`` when no output file was written)."""
+        return self.already_optimized
+
+    @property
     def savings_percent(self) -> float:
         """Size reduction in percent (0.0 when nothing was saved)."""
         if self.already_optimized or self.original_size <= 0:
             return 0.0
         return round((1 - self.compressed_size / self.original_size) * 100, 1)
+
+
+@dataclass(frozen=True, slots=True)
+class TargetSizeResult:
+    """Outcome of ``compress_to_target_size``.
+
+    Attributes:
+        result: Underlying ``CompressionResult`` for the winning or skipped run.
+        target_bytes: Requested maximum output size in bytes.
+        target_met: ``True`` if the source was already ``<= target_bytes`` or the
+            written output achieved ``compressed_size <= target_bytes``.
+        already_under_target: ``True`` when ``original_size <= target_bytes`` (no file
+            was written and ``attempts == 0``).
+        attempts: Number of candidate compression passes executed (``0..5``).
+        chosen_dpi: Winning target DPI if an output file was written, else ``None``.
+        chosen_quality: Winning JPEG quality if an output file was written, else ``None``.
+    """
+
+    result: CompressionResult
+    target_bytes: int
+    target_met: bool
+    already_under_target: bool
+    attempts: int
+    chosen_dpi: int | None
+    chosen_quality: int | None
 
 
 class _Outcome(Enum):
@@ -207,6 +272,120 @@ def _resolve_desired_output(source_path: Path, output: Path | str | None) -> Pat
     return candidate
 
 
+@dataclass
+class _StagedCompression:
+    """Staged temporary file and metadata produced by a single compression pass."""
+
+    temp_path: Path
+    original_size: int
+    compressed_size: int
+    counters: _Counters
+    has_digital_signature: bool
+    encryption_removed: bool
+    is_pdfa: bool
+    total_steps: int
+
+
+def validate_target_bytes(target_bytes: object, *, path: Path = Path()) -> int:
+    """Validate that ``target_bytes`` is a positive ``int`` (excluding ``bool``)."""
+    if isinstance(target_bytes, bool) or not isinstance(target_bytes, int) or target_bytes <= 0:
+        raise InvalidTargetSizeError(
+            f"Target size must be a positive integer number of bytes, got {target_bytes!r}",
+            path=path,
+        )
+    return target_bytes
+
+
+def _compress_to_staged_temp(
+    source_path: Path,
+    desired_output: Path,
+    settings: _QualitySettings,
+    *,
+    report: Callable[[int, int], None],
+    check_cancelled: Callable[[], None],
+) -> _StagedCompression:
+    """Run one compression pass into a temporary file next to ``desired_output``."""
+    temp_path: Path | None = None
+    try:
+        with open_pdf(source_path) as pdf:
+            original_size = _file_size(source_path)
+            check_cancelled()
+            # Create and verify writable temp file BEFORE processing any images.
+            temp_path = _create_temp_file(desired_output)
+            try:
+                encryption_removed = bool(pdf.is_encrypted)
+                has_digital_signature = _has_digital_signature(pdf)
+                pdfa_part = _detect_pdfa_part(pdf)
+                is_pdfa = pdfa_part is not None
+
+                targets = _collect_images(pdf, check_cancelled=check_cancelled)
+                total_steps = len(targets) + 1  # +1 for saving
+                report(0, total_steps)
+
+                counters = _Counters()
+                target: _ImageTarget | None = None
+                for done, target in enumerate(targets, start=1):
+                    check_cancelled()
+                    outcome, reason = _process_image(target, settings)
+                    counters.add(outcome, reason)
+                    report(done, total_steps)
+
+                # Release local pikepdf Stream/Object references before closing the PDF.
+                target = None
+                del targets
+
+                check_cancelled()
+                _save(
+                    pdf,
+                    temp_path,
+                    desired_output,
+                    preserve_object_streams=(pdfa_part == 1),
+                )
+            except pikepdf.PdfError as exc:
+                raise CorruptedPdfError(source_path) from exc
+
+        compressed_size = _file_size(temp_path, desired_output)
+        staged = _StagedCompression(
+            temp_path=temp_path,
+            original_size=original_size,
+            compressed_size=compressed_size,
+            counters=counters,
+            has_digital_signature=has_digital_signature,
+            encryption_removed=encryption_removed,
+            is_pdfa=is_pdfa,
+            total_steps=total_steps,
+        )
+        temp_path = None
+        return staged
+    finally:
+        if temp_path is not None:
+            _remove_file(temp_path)
+
+
+def _build_compression_result(
+    source_path: Path,
+    staged: _StagedCompression,
+    *,
+    output_path: Path | None,
+) -> CompressionResult:
+    already_optimized = output_path is None
+    return CompressionResult(
+        source_path=source_path,
+        output_path=output_path,
+        original_size=staged.original_size,
+        compressed_size=staged.original_size if already_optimized else staged.compressed_size,
+        images_processed=staged.counters.processed,
+        images_skipped=staged.counters.skipped,
+        images_unchanged=staged.counters.unchanged,
+        already_optimized=already_optimized,
+        skip_reasons=dict(staged.counters.skip_reasons),
+        unchanged_reasons=dict(staged.counters.unchanged_reasons),
+        has_digital_signature=staged.has_digital_signature,
+        encryption_removed=staged.encryption_removed,
+        is_pdfa=staged.is_pdfa,
+    )
+
+
 def compress_pdf(
     source: Path | str,
     preset: CompressionPreset = CompressionPreset.MEDIUM,
@@ -256,86 +435,231 @@ def compress_pdf(
         if is_cancelled is not None and is_cancelled():
             raise CancelledError(source_path)
 
-    temp_path: Path | None = None
+    staged = _compress_to_staged_temp(
+        source_path,
+        desired_output,
+        preset,
+        report=report,
+        check_cancelled=check_cancelled,
+    )
+    temp_path: Path | None = staged.temp_path
     try:
-        with open_pdf(source_path) as pdf:
-            original_size = _file_size(source_path)
-            check_cancelled()
-            # Create and verify writable temp file BEFORE processing any images.
-            temp_path = _create_temp_file(desired_output)
-            try:
-                encryption_removed = bool(pdf.is_encrypted)
-                has_digital_signature = _has_digital_signature(pdf)
-                pdfa_part = _detect_pdfa_part(pdf)
-                is_pdfa = pdfa_part is not None
-
-                targets = _collect_images(pdf, check_cancelled=check_cancelled)
-                total_steps = len(targets) + 1  # +1 for saving
-                report(0, total_steps)
-
-                counters = _Counters()
-                target: _ImageTarget | None = None
-                for done, target in enumerate(targets, start=1):
-                    check_cancelled()
-                    outcome, reason = _process_image(target, preset)
-                    counters.add(outcome, reason)
-                    report(done, total_steps)
-
-                # Release local pikepdf Stream/Object references before closing the PDF.
-                target = None
-                del targets
-
-                check_cancelled()
-                _save(
-                    pdf,
-                    temp_path,
-                    desired_output,
-                    preserve_object_streams=(pdfa_part == 1),
-                )
-            except pikepdf.PdfError as exc:
-                raise CorruptedPdfError(source_path) from exc
-
-        compressed_size = _file_size(temp_path, desired_output)
-        if compressed_size >= original_size:
-            report(total_steps, total_steps)
-            return CompressionResult(
-                source_path=source_path,
-                output_path=None,
-                original_size=original_size,
-                compressed_size=original_size,
-                images_processed=counters.processed,
-                images_skipped=counters.skipped,
-                images_unchanged=counters.unchanged,
-                already_optimized=True,
-                skip_reasons=dict(counters.skip_reasons),
-                unchanged_reasons=dict(counters.unchanged_reasons),
-                has_digital_signature=has_digital_signature,
-                encryption_removed=encryption_removed,
-                is_pdfa=is_pdfa,
-            )
+        if staged.compressed_size >= staged.original_size:
+            report(staged.total_steps, staged.total_steps)
+            return _build_compression_result(source_path, staged, output_path=None)
 
         check_cancelled()
         final_path = _move_into_place(temp_path, desired_output)
         temp_path = None
-        report(total_steps, total_steps)
-        return CompressionResult(
+        report(staged.total_steps, staged.total_steps)
+        return _build_compression_result(source_path, staged, output_path=final_path)
+    finally:
+        if temp_path is not None:
+            _remove_file(temp_path)
+
+
+def compress_to_target_size(
+    source: Path | str,
+    target_bytes: int,
+    *,
+    output: Path | str | None = None,
+    progress: ProgressCallback | None = None,
+    is_cancelled: CancelCheck | None = None,
+) -> TargetSizeResult:
+    """Compress ``source`` to fit within ``target_bytes`` at the highest possible quality.
+
+    Uses bounded binary search (at most ``MAX_TARGET_SIZE_ATTEMPTS`` passes) over
+    ``TARGET_SIZE_CANDIDATES`` down to the ``72 DPI / JPEG Q45`` quality floor.
+    Intermediate candidates are written to temporary staging files and cleaned up
+    automatically; the final destination path is reserved and written atomically
+    only once the winning candidate is determined.
+
+    Args:
+        source: Source PDF path (never modified).
+        target_bytes: Positive integer byte ceiling.
+        output: Optional desired output path; defaults to ``<stem>_compressed.pdf``.
+        progress: Optional ``progress(done, total)`` callback (monotonically non-decreasing).
+        is_cancelled: Optional cooperative cancellation check.
+
+    Returns:
+        A ``TargetSizeResult`` describing whether ``target_bytes`` was met, how many
+        attempts ran, the chosen ``(dpi, quality)``, and the ``CompressionResult``.
+
+    Raises:
+        InvalidTargetSizeError: ``target_bytes`` is not a positive ``int`` (or is ``bool``).
+        PdfNotFoundError, PdfAccessError: The source cannot be read.
+        EncryptedPdfError: The source requires a user password.
+        CorruptedPdfError: The source is not a valid PDF.
+        PdfWriteError: The target folder or output path cannot be written.
+        CancelledError: ``is_cancelled`` returned ``True``; all staged files were removed.
+    """
+    source_path = Path(source)
+    validated_target = validate_target_bytes(target_bytes, path=source_path)
+    desired_output = _resolve_desired_output(source_path, output)
+
+    if is_reserved_windows_name(desired_output):
+        raise PdfWriteError(desired_output)
+
+    progress_total = 100
+    last_progress = -1
+
+    def emit_progress(done: int) -> None:
+        nonlocal last_progress
+        clamped = max(0, min(progress_total, done))
+        if clamped > last_progress:
+            last_progress = clamped
+            if progress is not None:
+                progress(clamped, progress_total)
+
+    def check_cancelled() -> None:
+        if is_cancelled is not None and is_cancelled():
+            raise CancelledError(source_path)
+
+    check_cancelled()
+    with open_pdf(source_path) as pdf:
+        original_size = _file_size(source_path)
+        encryption_removed = bool(pdf.is_encrypted)
+        has_digital_signature = _has_digital_signature(pdf)
+        is_pdfa = _detect_pdfa_part(pdf) is not None
+
+    if original_size <= validated_target:
+        emit_progress(0)
+        emit_progress(progress_total)
+        skipped_result = CompressionResult(
             source_path=source_path,
-            output_path=final_path,
+            output_path=None,
             original_size=original_size,
-            compressed_size=compressed_size,
-            images_processed=counters.processed,
-            images_skipped=counters.skipped,
-            images_unchanged=counters.unchanged,
-            already_optimized=False,
-            skip_reasons=dict(counters.skip_reasons),
-            unchanged_reasons=dict(counters.unchanged_reasons),
+            compressed_size=original_size,
+            images_processed=0,
+            images_skipped=0,
+            images_unchanged=0,
+            already_optimized=True,
             has_digital_signature=has_digital_signature,
             encryption_removed=encryption_removed,
             is_pdfa=is_pdfa,
         )
+        return TargetSizeResult(
+            result=skipped_result,
+            target_bytes=validated_target,
+            target_met=True,
+            already_under_target=True,
+            attempts=0,
+            chosen_dpi=None,
+            chosen_quality=None,
+        )
+
+    emit_progress(0)
+    candidates = TARGET_SIZE_CANDIDATES
+    lo = 0
+    hi = len(candidates) - 1
+    attempts = 0
+
+    # Track staged temporary files by candidate index so ``finally`` always cleans them up.
+    staged_by_idx: dict[int, _StagedCompression] = {}
+    best_meeting_idx: int | None = None
+    smallest_idx: int | None = None
+
+    def prune_dominated_staged() -> None:
+        keep = {idx for idx in (best_meeting_idx, smallest_idx) if idx is not None}
+        for idx in list(staged_by_idx):
+            if idx not in keep:
+                old = staged_by_idx.pop(idx)
+                _remove_file(old.temp_path)
+
+    try:
+        while lo <= hi and attempts < MAX_TARGET_SIZE_ATTEMPTS:
+            check_cancelled()
+            mid = (lo + hi) // 2
+            dpi, quality = candidates[mid]
+            attempt_index = attempts
+            attempts += 1
+
+            band_start = (attempt_index * 95) // MAX_TARGET_SIZE_ATTEMPTS
+            band_end = ((attempt_index + 1) * 95) // MAX_TARGET_SIZE_ATTEMPTS
+
+            def on_step_progress(
+                step_done: int,
+                step_total: int,
+                _start: int = band_start,
+                _span: int = band_end - band_start,
+            ) -> None:
+                if step_total > 0:
+                    frac = min(1.0, max(0.0, step_done / step_total))
+                    emit_progress(_start + int(round(frac * _span)))
+
+            staged = _compress_to_staged_temp(
+                source_path,
+                desired_output,
+                _CustomQuality(target_dpi=dpi, jpeg_quality=quality),
+                report=on_step_progress,
+                check_cancelled=check_cancelled,
+            )
+            staged_by_idx[mid] = staged
+
+            if smallest_idx is None:
+                smallest_idx = mid
+            else:
+                prev_smallest = staged_by_idx[smallest_idx]
+                if (staged.compressed_size, mid) < (prev_smallest.compressed_size, smallest_idx):
+                    smallest_idx = mid
+
+            if staged.compressed_size <= validated_target:
+                if best_meeting_idx is None or mid < best_meeting_idx:
+                    best_meeting_idx = mid
+                hi = mid - 1  # search higher quality (lower index)
+            else:
+                lo = mid + 1  # search stronger compression (higher index)
+
+            prune_dominated_staged()
+
+        check_cancelled()
+
+        if best_meeting_idx is not None:
+            winner = staged_by_idx[best_meeting_idx]
+            chosen_dpi, chosen_quality = candidates[best_meeting_idx]
+            final_path = _move_into_place(winner.temp_path, desired_output)
+            del staged_by_idx[best_meeting_idx]
+            emit_progress(progress_total)
+            return TargetSizeResult(
+                result=_build_compression_result(source_path, winner, output_path=final_path),
+                target_bytes=validated_target,
+                target_met=True,
+                already_under_target=False,
+                attempts=attempts,
+                chosen_dpi=chosen_dpi,
+                chosen_quality=chosen_quality,
+            )
+
+        assert smallest_idx is not None
+        best_effort = staged_by_idx[smallest_idx]
+        if best_effort.compressed_size < best_effort.original_size:
+            chosen_dpi, chosen_quality = candidates[smallest_idx]
+            final_path = _move_into_place(best_effort.temp_path, desired_output)
+            del staged_by_idx[smallest_idx]
+            emit_progress(progress_total)
+            return TargetSizeResult(
+                result=_build_compression_result(source_path, best_effort, output_path=final_path),
+                target_bytes=validated_target,
+                target_met=False,
+                already_under_target=False,
+                attempts=attempts,
+                chosen_dpi=chosen_dpi,
+                chosen_quality=chosen_quality,
+            )
+
+        emit_progress(progress_total)
+        return TargetSizeResult(
+            result=_build_compression_result(source_path, best_effort, output_path=None),
+            target_bytes=validated_target,
+            target_met=False,
+            already_under_target=False,
+            attempts=attempts,
+            chosen_dpi=None,
+            chosen_quality=None,
+        )
     finally:
-        if temp_path is not None:
-            _remove_file(temp_path)
+        for leftover in staged_by_idx.values():
+            _remove_file(leftover.temp_path)
 
 
 # --- document integrity inspection -----------------------------------------------
@@ -625,7 +949,7 @@ def _filter_names(stream: pikepdf.Stream) -> list[str]:
 # --- per-image processing -----------------------------------------------------------
 
 
-def _process_image(target: _ImageTarget, preset: CompressionPreset) -> tuple[_Outcome, str | None]:
+def _process_image(target: _ImageTarget, preset: _QualitySettings) -> tuple[_Outcome, str | None]:
     stream = target.stream
     reason = _skip_reason(stream, smask_shared=target.smask_shared)
     if reason is not None:
@@ -684,7 +1008,7 @@ def _process_smask_image(
     mode: str,
     orig_size: tuple[int, int],
     new_size: tuple[int, int],
-    preset: CompressionPreset,
+    preset: _QualitySettings,
 ) -> tuple[_Outcome, str | None]:
     """Downsample a base image and its soft mask together in premultiplied alpha space."""
     mask_size = (int(smask.Width), int(smask.Height))
@@ -790,7 +1114,7 @@ def _resize_premultiplied(
     return color_out, alpha_out
 
 
-def _encode_jpeg(image: Image.Image, preset: CompressionPreset) -> bytes:
+def _encode_jpeg(image: Image.Image, preset: _QualitySettings) -> bytes:
     buffer = io.BytesIO()
     # Explicitly strip any attached ICC profile from the JPEG stream; the PDF's
     # /ColorSpace entry (including [/ICCBased ...]) is preserved on the XObject.

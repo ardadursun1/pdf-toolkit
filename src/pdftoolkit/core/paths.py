@@ -37,14 +37,23 @@ def has_reserved_windows_component(path: Path) -> bool:
     return any(is_reserved_windows_name(Path(part)) for part in path.parts)
 
 
-def default_output_path(source: Path, tag: str) -> Path:
-    """Return ``<dir>/<stem>_<tag>.pdf`` next to ``source``.
+def default_output_path(
+    source: Path,
+    tag: str = "compressed",
+    output_dir: Path | None = None,
+) -> Path:
+    """Return ``<dir>/<stem>_<tag>.pdf`` in ``output_dir`` or next to ``source``.
 
     Args:
         source: The input file.
         tag: Operation tag such as ``"compressed"``.
+        output_dir: Optional target folder; defaults to ``source.parent``.
     """
-    return source.with_name(f"{source.stem}_{tag}{PDF_SUFFIX}")
+    src = Path(source)
+    default_path = src.with_name(f"{src.stem}_{tag}{PDF_SUFFIX}")
+    if output_dir is None:
+        return default_path
+    return Path(output_dir) / default_path.name
 
 
 def default_merged_output_path(first_source: Path, output_dir: Path | None = None) -> Path:

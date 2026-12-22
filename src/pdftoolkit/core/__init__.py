@@ -1,6 +1,17 @@
 """Pure business logic. Must never import PySide6 or any UI code."""
 
-from pdftoolkit.core.compress import CompressionPreset, CompressionResult, compress_pdf
+from pdftoolkit.core.batch import (
+    BatchCompressionResult,
+    BatchItemResult,
+    compress_batch,
+)
+from pdftoolkit.core.compress import (
+    CompressionPreset,
+    CompressionResult,
+    TargetSizeResult,
+    compress_pdf,
+    compress_to_target_size,
+)
 from pdftoolkit.core.errors import (
     CancelledError,
     CorruptedPdfError,
@@ -8,6 +19,7 @@ from pdftoolkit.core.errors import (
     InsufficientFilesError,
     InvalidPageEditError,
     InvalidPageRangeError,
+    InvalidTargetSizeError,
     PdfAccessError,
     PdfNotFoundError,
     PdfToolkitError,
@@ -27,6 +39,8 @@ from pdftoolkit.core.placement import (
 from pdftoolkit.core.split import SplitMode, SplitResult, parse_page_ranges, split_pdf
 
 __all__ = [
+    "BatchCompressionResult",
+    "BatchItemResult",
     "CancelledError",
     "CompressionPreset",
     "CompressionResult",
@@ -36,6 +50,7 @@ __all__ = [
     "InsufficientFilesError",
     "InvalidPageEditError",
     "InvalidPageRangeError",
+    "InvalidTargetSizeError",
     "MergeResult",
     "PageEditResult",
     "PageSpec",
@@ -46,8 +61,11 @@ __all__ = [
     "PdfWriteError",
     "SplitMode",
     "SplitResult",
+    "TargetSizeResult",
     "collect_image_placements",
+    "compress_batch",
     "compress_pdf",
+    "compress_to_target_size",
     "compute_ref_dpi",
     "ctm_actual_dpi",
     "ctm_placed_size_points",
