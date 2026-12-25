@@ -15,9 +15,13 @@ from pdftoolkit.core import (
     CancelledError,
     CompressionPreset,
     CompressionResult,
+    ImageFormat,
+    ImagesToPdfResult,
     MergeResult,
     PageEditResult,
+    PageSizePreset,
     PageSpec,
+    PdfToImagesResult,
     SplitMode,
     SplitResult,
     TargetSizeResult,
@@ -25,14 +29,16 @@ from pdftoolkit.core import (
     compress_pdf,
     compress_to_target_size,
     edit_pdf_pages,
+    images_to_pdf,
     merge_pdfs,
+    pdf_to_images,
     split_pdf,
 )
+from pdftoolkit.core._pdfium import PDFIUM_LOCK as _PDFIUM_LOCK
 
 logger = logging.getLogger(__name__)
 
 # PDFium's C library is not re-entrant across threads; serialize all PDFium calls.
-_PDFIUM_LOCK = threading.Lock()
 DEFAULT_THUMBNAIL_MAX_EDGE = 160
 
 
@@ -464,6 +470,168 @@ class PageEditWorker(QObject):
                 self._source,
                 self._pages,
                 output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class ImagesToPdfWorker(QObject):
+    """Runs ``images_to_pdf`` on a worker ``QThread`` and reports progress via Qt signals."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        sources: Sequence[Path],
+        *,
+        output: Path | None = None,
+        page_size: PageSizePreset = PageSizePreset.FIT_IMAGE,
+        jpeg_quality: int = 85,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._sources: tuple[Path, ...] = tuple(Path(s) for s in sources)
+        self._output = Path(output) if output is not None else None
+        self._page_size = page_size
+        self._jpeg_quality = jpeg_quality
+        self._cancel_event = threading.Event()
+
+    @property
+    def sources(self) -> tuple[Path, ...]:
+        """Ordered input image paths."""
+        return self._sources
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @property
+    def page_size(self) -> PageSizePreset:
+        """Selected page sizing preset."""
+        return self._page_size
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation of the running image-to-PDF job."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``images_to_pdf`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: ImagesToPdfResult = images_to_pdf(
+                self._sources,
+                output=self._output,
+                page_size=self._page_size,
+                jpeg_quality=self._jpeg_quality,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class PdfToImagesWorker(QObject):
+    """Runs ``pdf_to_images`` on a worker ``QThread`` and reports progress via Qt signals."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        *,
+        output_dir: Path | None = None,
+        image_format: ImageFormat = ImageFormat.PNG,
+        dpi: int = 150,
+        jpeg_quality: int = 90,
+        page_ranges: str | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._output_dir = Path(output_dir) if output_dir is not None else None
+        self._image_format = image_format
+        self._dpi = dpi
+        self._jpeg_quality = jpeg_quality
+        self._page_ranges = page_ranges
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output_dir(self) -> Path | None:
+        """Destination folder for exported images."""
+        return self._output_dir
+
+    @property
+    def image_format(self) -> ImageFormat:
+        """Selected output image format."""
+        return self._image_format
+
+    @property
+    def dpi(self) -> int:
+        """Render DPI."""
+        return self._dpi
+
+    @property
+    def page_ranges(self) -> str | None:
+        """Optional 1-based page range specification."""
+        return self._page_ranges
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation of the running PDF-to-images job."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``pdf_to_images`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: PdfToImagesResult = pdf_to_images(
+                self._source,
+                output_dir=self._output_dir,
+                image_format=self._image_format,
+                dpi=self._dpi,
+                jpeg_quality=self._jpeg_quality,
+                page_ranges=self._page_ranges,
                 progress=self._on_progress,
                 is_cancelled=self.is_cancelled,
             )

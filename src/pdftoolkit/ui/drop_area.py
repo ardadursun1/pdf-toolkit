@@ -56,9 +56,19 @@ class DropArea(QFrame):
         min_height: int = 150,
         dialog_title_key: str | None = None,
         compact: bool = False,
+        allowed_extensions: frozenset[str] | None = None,
+        file_filter_key: str = "file_dialog_filter",
+        hint_key: str | None = None,
+        button_key: str | None = None,
     ) -> None:
         super().__init__(parent)
         self._multiple = multiple
+        self._allowed_extensions: frozenset[str] = (
+            frozenset(ext.lower() for ext in allowed_extensions)
+            if allowed_extensions is not None
+            else frozenset({PDF_SUFFIX})
+        )
+        self._file_filter_key = file_filter_key
         self._dialog_title_key = dialog_title_key or (
             "merge_file_dialog_title" if multiple else "file_dialog_title"
         )
@@ -67,8 +77,8 @@ class DropArea(QFrame):
         self.setStyleSheet(_STYLE_SHEET)
         self.setMinimumSize(420, min_height)
 
-        self._hint_key = "merge_drop_hint" if multiple else "drop_hint"
-        self._button_key = "merge_add_button" if multiple else "browse_button"
+        self._hint_key = hint_key or ("merge_drop_hint" if multiple else "drop_hint")
+        self._button_key = button_key or ("merge_add_button" if multiple else "browse_button")
 
         self._hint_label = QLabel(strings.get(self._hint_key))
         self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -158,21 +168,23 @@ class DropArea(QFrame):
         local_paths = [
             Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()
         ]
-        pdf_paths = [
-            path for path in local_paths if path.suffix.lower() == PDF_SUFFIX and not path.is_dir()
+        accepted_paths = [
+            path
+            for path in local_paths
+            if path.suffix.lower() in self._allowed_extensions and not path.is_dir()
         ]
         event.acceptProposedAction()
 
         if self._multiple:
-            if pdf_paths:
+            if accepted_paths:
                 # Pass all dropped local paths so mixed drops report rejected items too.
                 self.files_selected.emit(local_paths)
             else:
                 self.invalid_file.emit()
             return
 
-        if pdf_paths:
-            self.file_selected.emit(pdf_paths[0])
+        if accepted_paths:
+            self.file_selected.emit(accepted_paths[0])
             if len(local_paths) > 1:
                 self.multiple_files_dropped.emit()
         else:
@@ -184,7 +196,7 @@ class DropArea(QFrame):
                 self,
                 strings.get(self._dialog_title_key),
                 "",
-                strings.get("file_dialog_filter"),
+                strings.get(self._file_filter_key),
             )
             if file_names:
                 self.files_selected.emit([Path(name) for name in file_names])
@@ -194,7 +206,7 @@ class DropArea(QFrame):
             self,
             strings.get(self._dialog_title_key),
             "",
-            strings.get("file_dialog_filter"),
+            strings.get(self._file_filter_key),
         )
         if file_name:
             self.file_selected.emit(Path(file_name))

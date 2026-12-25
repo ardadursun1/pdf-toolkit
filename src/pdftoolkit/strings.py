@@ -17,6 +17,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "tab_merge": "Merge",
         "tab_split": "Split",
         "tab_pages": "Pages",
+        "tab_convert": "Convert",
         "theme_label": "Theme",
         "theme_system": "System",
         "theme_light": "Light",
@@ -171,6 +172,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "error_invalid_target_size": (
             "Invalid target size. Please enter a positive target file size."
         ),
+        "error_invalid_image": "Unsupported or corrupted image file: {name}",
         "error_cannot_delete_all_pages": (
             "Cannot delete all pages; at least 1 page must remain in the document."
         ),
@@ -234,6 +236,43 @@ _STRINGS: dict[str, dict[str, str]] = {
         "pages_result_summary": (
             "Saved {pages} pages ({size}) · Deleted: {removed} · Rotated: {rotated} · {order}"
         ),
+        "convert_mode_group_title": "Conversion Mode",
+        "convert_mode_images_to_pdf": "Images → PDF",
+        "convert_mode_pdf_to_images": "PDF → Images",
+        "convert_images_drop_hint": "Drag and drop image files here",
+        "convert_images_add_button": "Add Images…",
+        "convert_images_dialog_title": "Choose image files",
+        "convert_images_dialog_filter": (
+            "Image files (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
+        ),
+        "convert_images_group_title": "Images to Convert",
+        "convert_images_list_empty": "Add one or more images (JPG, PNG, WebP, BMP, TIFF).",
+        "convert_images_list_summary": "{count} image(s) queued · Total {size}",
+        "convert_image_item_label": "{index}. {name} · {size}",
+        "convert_images_added_status": "Added {count} image file(s).",
+        "convert_images_partial_rejected": (
+            "Added {added} image(s); {rejected} item(s) skipped ({last_error})"
+        ),
+        "convert_page_size_label": "Page size:",
+        "convert_page_size_fit": "Fit image",
+        "convert_page_size_a4": "A4",
+        "convert_page_size_letter": "Letter",
+        "convert_images_output_placeholder": "Output path will appear here once images are added",
+        "convert_create_pdf_button": "Create PDF",
+        "status_creating_pdf": "Creating PDF… ({done}/{total})",
+        "convert_images_result_summary": "Created {pages}-page PDF ({size})",
+        "convert_pdf_options_group_title": "Export Settings",
+        "convert_format_label": "Format:",
+        "convert_format_png": "PNG",
+        "convert_format_jpeg": "JPEG",
+        "convert_dpi_label": "DPI:",
+        "convert_ranges_label": "Page range (optional):",
+        "convert_ranges_placeholder": "Blank = all pages (e.g. 1-3, 5)",
+        "convert_export_preview": "Will export {count} {fmt} file(s) (e.g. {example})",
+        "convert_export_images_button": "Export Images",
+        "status_exporting_images": "Exporting images… ({done}/{total})",
+        "convert_pdf_result_summary": "Exported {count} image file(s) ({size} total)",
+        "convert_exported_files_title": "Exported files",
     },
     "tr": {
         "app_title": "PDF Toolkit",
@@ -241,6 +280,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "tab_merge": "Birleştir",
         "tab_split": "Böl",
         "tab_pages": "Sayfalar",
+        "tab_convert": "Dönüştür",
         "theme_label": "Tema",
         "theme_system": "Sistem",
         "theme_light": "Açık",
@@ -401,6 +441,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "error_invalid_target_size": (
             "Geçersiz hedef boyut. Lütfen sıfırdan büyük bir hedef boyut girin."
         ),
+        "error_invalid_image": "Desteklenmeyen veya bozuk görsel dosyası: {name}",
         "error_cannot_delete_all_pages": (
             "Tüm sayfalar silinemez; belgede en az 1 sayfa kalmalıdır."
         ),
@@ -469,6 +510,45 @@ _STRINGS: dict[str, dict[str, str]] = {
             "{pages} sayfa kaydedildi ({size}) · Silinen: {removed} · "
             "Döndürülen: {rotated} · {order}"
         ),
+        "convert_mode_group_title": "Dönüştürme Modu",
+        "convert_mode_images_to_pdf": "Görseller → PDF",
+        "convert_mode_pdf_to_images": "PDF → Görseller",
+        "convert_images_drop_hint": "Görsel dosyalarını buraya sürükleyip bırakın",
+        "convert_images_add_button": "Görsel ekle…",
+        "convert_images_dialog_title": "Görsel dosyalarını seçin",
+        "convert_images_dialog_filter": (
+            "Görsel dosyaları (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
+        ),
+        "convert_images_group_title": "Dönüştürülecek Görseller",
+        "convert_images_list_empty": (
+            "Bir veya daha fazla görsel ekleyin (JPG, PNG, WebP, BMP, TIFF)."
+        ),
+        "convert_images_list_summary": "{count} görsel kuyrukta · Toplam {size}",
+        "convert_image_item_label": "{index}. {name} · {size}",
+        "convert_images_added_status": "{count} görsel eklendi.",
+        "convert_images_partial_rejected": (
+            "{added} görsel eklendi; {rejected} öğe atlandı ({last_error})"
+        ),
+        "convert_page_size_label": "Sayfa boyutu:",
+        "convert_page_size_fit": "Görsele sığdır",
+        "convert_page_size_a4": "A4",
+        "convert_page_size_letter": "Letter",
+        "convert_images_output_placeholder": "Görsel eklendiğinde çıktı yolu burada gösterilir",
+        "convert_create_pdf_button": "PDF Oluştur",
+        "status_creating_pdf": "PDF oluşturuluyor… ({done}/{total})",
+        "convert_images_result_summary": "{pages} sayfalık PDF oluşturuldu ({size})",
+        "convert_pdf_options_group_title": "Dışa Aktarma Ayarları",
+        "convert_format_label": "Biçim:",
+        "convert_format_png": "PNG",
+        "convert_format_jpeg": "JPEG",
+        "convert_dpi_label": "DPI:",
+        "convert_ranges_label": "Sayfa aralığı (isteğe bağlı):",
+        "convert_ranges_placeholder": "Boş = tüm sayfalar (ör. 1-3, 5)",
+        "convert_export_preview": "{count} {fmt} dosyası oluşturulacak (ör. {example})",
+        "convert_export_images_button": "Görselleri Dışa Aktar",
+        "status_exporting_images": "Görseller aktarılıyor… ({done}/{total})",
+        "convert_pdf_result_summary": "{count} görsel dosyası oluşturuldu (toplam {size})",
+        "convert_exported_files_title": "Oluşturulan dosyalar",
     },
 }
 

@@ -27,6 +27,7 @@ from pdftoolkit import strings
 from pdftoolkit.core import CompressionPreset, CompressionResult, PdfInfo
 from pdftoolkit.ui._shared import format_file_size
 from pdftoolkit.ui.compress_tab import CompressTab
+from pdftoolkit.ui.convert_tab import ConvertTab
 from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.merge_tab import MergeTab
 from pdftoolkit.ui.pages_tab import PagesTab
@@ -92,7 +93,7 @@ QGroupBox::title {
     left: 10px;
     padding: 0 4px;
 }
-#compressQueueList, #mergeFileList, #pagesGrid {
+#compressQueueList, #mergeFileList, #convertImageList, #pagesGrid {
     background-color: palette(base);
     color: palette(text);
     border: 1px solid palette(mid);
@@ -114,7 +115,7 @@ QGroupBox::title {
     border-radius: 6px;
     padding: 6px 10px;
 }
-#batchFilesText, #splitFilesText {
+#batchFilesText, #splitFilesText, #convertFilesText {
     background-color: palette(alternate-base);
     color: palette(window-text);
     border: 1px solid palette(mid);
@@ -149,11 +150,13 @@ class MainWindow(QMainWindow):
         self._merge_tab = MergeTab(self)
         self._split_tab = SplitTab(self)
         self._pages_tab = PagesTab(self)
+        self._convert_tab = ConvertTab(self)
 
         self._compress_tab.running_changed.connect(self._on_tab_running_changed)
         self._merge_tab.running_changed.connect(self._on_tab_running_changed)
         self._split_tab.running_changed.connect(self._on_tab_running_changed)
         self._pages_tab.running_changed.connect(self._on_tab_running_changed)
+        self._convert_tab.running_changed.connect(self._on_tab_running_changed)
 
         # Right-hand tool stack
         self._content_stack = QStackedWidget(self)
@@ -161,6 +164,7 @@ class MainWindow(QMainWindow):
         self._content_stack.addWidget(self._merge_tab)
         self._content_stack.addWidget(self._split_tab)
         self._content_stack.addWidget(self._pages_tab)
+        self._content_stack.addWidget(self._convert_tab)
 
         # Left navigation sidebar
         self._sidebar = QFrame(self)
@@ -177,7 +181,7 @@ class MainWindow(QMainWindow):
         self._nav_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        for label_key in ("tab_compress", "tab_merge", "tab_split", "tab_pages"):
+        for label_key in ("tab_compress", "tab_merge", "tab_split", "tab_pages", "tab_convert"):
             self._nav_list.addItem(QListWidgetItem(strings.get(label_key)))
         self._nav_list.setCurrentRow(0)
         self._nav_list.currentRowChanged.connect(self._on_nav_row_changed)
@@ -342,7 +346,9 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             app.setApplicationName(strings.get("app_title"))
 
-        for idx, key in enumerate(("tab_compress", "tab_merge", "tab_split", "tab_pages")):
+        for idx, key in enumerate(
+            ("tab_compress", "tab_merge", "tab_split", "tab_pages", "tab_convert")
+        ):
             item = self._nav_list.item(idx)
             if item is not None:
                 item.setText(strings.get(key))
@@ -363,6 +369,7 @@ class MainWindow(QMainWindow):
         self._merge_tab.retranslate_ui()
         self._split_tab.retranslate_ui()
         self._pages_tab.retranslate_ui()
+        self._convert_tab.retranslate_ui()
 
     @property
     def compress_tab(self) -> CompressTab:
@@ -384,6 +391,11 @@ class MainWindow(QMainWindow):
         """Interactive page preview, rotate, reorder, and delete tool widget."""
         return self._pages_tab
 
+    @property
+    def convert_tab(self) -> ConvertTab:
+        """Images <-> PDF conversion tool widget."""
+        return self._convert_tab
+
     def is_running(self) -> bool:
         """Return ``True`` while any tool is running a background write worker."""
         return (
@@ -391,6 +403,7 @@ class MainWindow(QMainWindow):
             or self._merge_tab.is_running()
             or self._split_tab.is_running()
             or self._pages_tab.is_running()
+            or self._convert_tab.is_running()
         )
 
     def _on_nav_row_changed(self, row: int) -> None:
@@ -506,6 +519,8 @@ class MainWindow(QMainWindow):
 
     @property
     def _thread(self) -> QThread | None:
+        if self._convert_tab._thread is not None:
+            return self._convert_tab._thread
         if self._pages_tab._thread is not None:
             return self._pages_tab._thread
         if self._split_tab._thread is not None:
@@ -566,6 +581,8 @@ class MainWindow(QMainWindow):
                 self._split_tab.cancel_split()
             if self._pages_tab.is_running():
                 self._pages_tab.cancel_save()
+            if self._convert_tab.is_running():
+                self._convert_tab.cancel_active_work()
             event.ignore()
             return
         super().closeEvent(event)
