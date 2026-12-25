@@ -118,3 +118,16 @@ class InvalidPasswordError(PdfToolkitError):
     def __init__(self, path: Path = Path(), reason: str = "Invalid password") -> None:
         super().__init__(path, reason)
         self.reason = reason
+
+
+class InvalidWatermarkError(PdfToolkitError):
+    """Watermark or page-numbering parameters are invalid."""
+
+    def __init__(
+        self,
+        message: str = "Invalid watermark or page-number settings",
+        *,
+        path: Path = Path(),
+    ) -> None:
+        super().__init__(path, message)
+        self.reason = message

@@ -31,6 +31,7 @@ from pdftoolkit.core.errors import (
     InvalidPageRangeError,
     InvalidPasswordError,
     InvalidTargetSizeError,
+    InvalidWatermarkError,
     PdfAccessError,
     PdfNotFoundError,
     PdfToolkitError,
@@ -58,6 +59,16 @@ from pdftoolkit.core.security import (
     read_pdf_metadata,
 )
 from pdftoolkit.core.split import SplitMode, SplitResult, parse_page_ranges, split_pdf
+from pdftoolkit.core.watermark import (
+    PageNumberFormat,
+    PageNumberPosition,
+    PageNumberResult,
+    WatermarkPosition,
+    WatermarkResult,
+    add_image_watermark,
+    add_page_numbers,
+    add_text_watermark,
+)
 
 __all__ = [
     "BatchCompressionResult",
@@ -77,9 +88,13 @@ __all__ = [
     "InvalidPageRangeError",
     "InvalidPasswordError",
     "InvalidTargetSizeError",
+    "InvalidWatermarkError",
     "MergeResult",
     "MetadataCleanResult",
     "PageEditResult",
+    "PageNumberFormat",
+    "PageNumberPosition",
+    "PageNumberResult",
     "PageSizePreset",
     "PageSpec",
     "PdfAccessError",
@@ -94,6 +109,11 @@ __all__ = [
     "SplitMode",
     "SplitResult",
     "TargetSizeResult",
+    "WatermarkPosition",
+    "WatermarkResult",
+    "add_image_watermark",
+    "add_page_numbers",
+    "add_text_watermark",
     "clean_pdf_metadata",
     "collect_image_placements",
     "compress_batch",

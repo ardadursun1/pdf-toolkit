@@ -7,11 +7,13 @@ from pdftoolkit.core.paths import (
     default_edited_output_path,
     default_images_pdf_output_path,
     default_merged_output_path,
+    default_numbered_output_path,
     default_output_path,
     default_pdf_image_output_path,
     default_protected_output_path,
     default_split_output_path,
     default_unlocked_output_path,
+    default_watermarked_output_path,
     next_available_path,
     reserve_output_path,
 )
@@ -224,5 +226,23 @@ def test_default_security_output_paths_and_reserved_names(tmp_path: Path) -> Non
             default_unlocked_output_path,
             default_cleaned_output_path,
         ):
+            with pytest.raises(PdfWriteError):
+                reserve_output_path(helper(src, tmp_path / bad_dir_name))
+
+
+def test_default_watermark_and_numbered_output_paths(tmp_path: Path) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    src = tmp_path / "Teklif.PDF"
+    custom_dir = tmp_path / "filigran"
+    custom_dir.mkdir()
+
+    assert default_watermarked_output_path(src) == tmp_path / "Teklif_watermarked.pdf"
+    assert default_watermarked_output_path(src, custom_dir) == custom_dir / "Teklif_watermarked.pdf"
+    assert default_numbered_output_path(src) == tmp_path / "Teklif_numbered.pdf"
+    assert default_numbered_output_path(src, custom_dir) == custom_dir / "Teklif_numbered.pdf"
+
+    for bad_dir_name in ("NUL", "CON.pdf", "aux", "COM3"):
+        for helper in (default_watermarked_output_path, default_numbered_output_path):
             with pytest.raises(PdfWriteError):
                 reserve_output_path(helper(src, tmp_path / bad_dir_name))
