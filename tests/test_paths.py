@@ -3,12 +3,15 @@ from pathlib import Path
 import pytest
 
 from pdftoolkit.core.paths import (
+    default_cleaned_output_path,
     default_edited_output_path,
     default_images_pdf_output_path,
     default_merged_output_path,
     default_output_path,
     default_pdf_image_output_path,
+    default_protected_output_path,
     default_split_output_path,
+    default_unlocked_output_path,
     next_available_path,
     reserve_output_path,
 )
@@ -199,3 +202,27 @@ def test_default_convert_output_paths_and_reserved_names(tmp_path: Path) -> None
             reserve_output_path(
                 default_pdf_image_output_path(pdf_src, 1, 5, "png", tmp_path / bad_dir_name)
             )
+
+
+def test_default_security_output_paths_and_reserved_names(tmp_path: Path) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    src = tmp_path / "Sozlesme.PDF"
+    custom_dir = tmp_path / "guvenli"
+    custom_dir.mkdir()
+
+    assert default_protected_output_path(src) == tmp_path / "Sozlesme_protected.pdf"
+    assert default_protected_output_path(src, custom_dir) == custom_dir / "Sozlesme_protected.pdf"
+    assert default_unlocked_output_path(src) == tmp_path / "Sozlesme_unlocked.pdf"
+    assert default_unlocked_output_path(src, custom_dir) == custom_dir / "Sozlesme_unlocked.pdf"
+    assert default_cleaned_output_path(src) == tmp_path / "Sozlesme_cleaned.pdf"
+    assert default_cleaned_output_path(src, custom_dir) == custom_dir / "Sozlesme_cleaned.pdf"
+
+    for bad_dir_name in ("NUL", "CON.pdf", "aux", "LPT1"):
+        for helper in (
+            default_protected_output_path,
+            default_unlocked_output_path,
+            default_cleaned_output_path,
+        ):
+            with pytest.raises(PdfWriteError):
+                reserve_output_path(helper(src, tmp_path / bad_dir_name))

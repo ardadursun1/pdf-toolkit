@@ -9,6 +9,9 @@ PDF_SUFFIX = ".pdf"
 MERGED_TAG = "merged"
 EDITED_TAG = "edited"
 IMAGES_PDF_TAG = "images"
+PROTECTED_TAG = "protected"
+UNLOCKED_TAG = "unlocked"
+CLEANED_TAG = "cleaned"
 MAX_NUMBERED_CANDIDATES = 10_000
 WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -134,6 +137,21 @@ def default_pdf_image_output_path(
     if output_dir is None:
         return src.with_name(filename)
     return Path(output_dir) / filename
+
+
+def default_protected_output_path(source: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<stem>_protected.pdf`` in ``output_dir`` or next to ``source``."""
+    return default_output_path(Path(source), PROTECTED_TAG, output_dir=output_dir)
+
+
+def default_unlocked_output_path(source: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<stem>_unlocked.pdf`` in ``output_dir`` or next to ``source``."""
+    return default_output_path(Path(source), UNLOCKED_TAG, output_dir=output_dir)
+
+
+def default_cleaned_output_path(source: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<stem>_cleaned.pdf`` in ``output_dir`` or next to ``source``."""
+    return default_output_path(Path(source), CLEANED_TAG, output_dir=output_dir)
 
 
 def _candidates(desired: Path) -> Iterator[Path]:

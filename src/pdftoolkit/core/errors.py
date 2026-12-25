@@ -110,3 +110,11 @@ class InvalidImageError(PdfToolkitError):
     def __init__(self, path: Path, reason: str = "Invalid or unsupported image file") -> None:
         super().__init__(path, reason)
         self.reason = reason
+
+
+class InvalidPasswordError(PdfToolkitError):
+    """The supplied password is empty when required or does not match the PDF."""
+
+    def __init__(self, path: Path = Path(), reason: str = "Invalid password") -> None:
+        super().__init__(path, reason)
+        self.reason = reason
