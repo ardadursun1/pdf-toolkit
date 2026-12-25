@@ -14,6 +14,8 @@ from scripts.build_exe import (
     verify_bundled_pdfium,
 )
 
+import pdftoolkit
+
 
 def _extract_pkg_name(requirement: str) -> str:
     return re.split(r"[<>=!~;\[\s]", requirement.strip(), maxsplit=1)[0].lower()
@@ -24,7 +26,8 @@ def test_pypdfium2_is_runtime_dependency_and_not_duplicated_in_dev() -> None:
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     project = data["project"]
 
-    assert project["version"] == "0.1.0"
+    assert project["version"] == "0.2.0"
+    assert pdftoolkit.__version__ == "0.2.0"
 
     runtime_deps: list[str] = project["dependencies"]
     runtime_names = [_extract_pkg_name(req) for req in runtime_deps]
