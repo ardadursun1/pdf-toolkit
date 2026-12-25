@@ -8,6 +8,7 @@ from pdftoolkit.core import (
     InvalidImageError,
     InvalidPageEditError,
     InvalidPageRangeError,
+    InvalidPasswordError,
     InvalidTargetSizeError,
     PdfAccessError,
     PdfNotFoundError,
@@ -25,6 +26,7 @@ ERROR_KEYS: dict[type[PdfToolkitError], str] = {
     InvalidImageError: "error_invalid_image",
     InvalidPageRangeError: "error_invalid_page_range",
     InvalidPageEditError: "error_invalid_page_edit",
+    InvalidPasswordError: "error_invalid_password",
     InvalidTargetSizeError: "error_invalid_target_size",
 }
 

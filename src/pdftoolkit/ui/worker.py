@@ -15,20 +15,26 @@ from pdftoolkit.core import (
     CancelledError,
     CompressionPreset,
     CompressionResult,
+    EncryptionPermissions,
     ImageFormat,
     ImagesToPdfResult,
     MergeResult,
+    MetadataCleanResult,
     PageEditResult,
     PageSizePreset,
     PageSpec,
     PdfToImagesResult,
+    SecurityResult,
     SplitMode,
     SplitResult,
     TargetSizeResult,
+    clean_pdf_metadata,
     compress_batch,
     compress_pdf,
     compress_to_target_size,
+    decrypt_pdf,
     edit_pdf_pages,
+    encrypt_pdf,
     images_to_pdf,
     merge_pdfs,
     pdf_to_images,
@@ -632,6 +638,210 @@ class PdfToImagesWorker(QObject):
                 dpi=self._dpi,
                 jpeg_quality=self._jpeg_quality,
                 page_ranges=self._page_ranges,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class EncryptPdfWorker(QObject):
+    """Runs ``encrypt_pdf`` on a worker ``QThread`` without logging passwords."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        *,
+        user_password: str = "",
+        owner_password: str = "",
+        source_password: str = "",
+        permissions: EncryptionPermissions | None = None,
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._user_password = user_password
+        self._owner_password = owner_password
+        self._source_password = source_password
+        self._permissions = permissions
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``encrypt_pdf`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: SecurityResult = encrypt_pdf(
+                self._source,
+                user_password=self._user_password,
+                owner_password=self._owner_password,
+                source_password=self._source_password,
+                permissions=self._permissions,
+                output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class DecryptPdfWorker(QObject):
+    """Runs ``decrypt_pdf`` on a worker ``QThread`` without logging passwords."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        *,
+        password: str = "",
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._password = password
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``decrypt_pdf`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: SecurityResult = decrypt_pdf(
+                self._source,
+                password=self._password,
+                output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class CleanMetadataWorker(QObject):
+    """Runs ``clean_pdf_metadata`` on a worker ``QThread`` without logging passwords."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        *,
+        password: str = "",
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._password = password
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``clean_pdf_metadata`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: MetadataCleanResult = clean_pdf_metadata(
+                self._source,
+                password=self._password,
+                output=self._output,
                 progress=self._on_progress,
                 is_cancelled=self.is_cancelled,
             )

@@ -31,6 +31,7 @@ from pdftoolkit.ui.convert_tab import ConvertTab
 from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.merge_tab import MergeTab
 from pdftoolkit.ui.pages_tab import PagesTab
+from pdftoolkit.ui.security_tab import SecurityTab
 from pdftoolkit.ui.split_tab import SplitTab
 from pdftoolkit.ui.theme import (
     LanguageMode,
@@ -115,7 +116,7 @@ QGroupBox::title {
     border-radius: 6px;
     padding: 6px 10px;
 }
-#batchFilesText, #splitFilesText, #convertFilesText {
+#batchFilesText, #splitFilesText, #convertFilesText, #metadataPreviewText {
     background-color: palette(alternate-base);
     color: palette(window-text);
     border: 1px solid palette(mid);
@@ -151,12 +152,14 @@ class MainWindow(QMainWindow):
         self._split_tab = SplitTab(self)
         self._pages_tab = PagesTab(self)
         self._convert_tab = ConvertTab(self)
+        self._security_tab = SecurityTab(self)
 
         self._compress_tab.running_changed.connect(self._on_tab_running_changed)
         self._merge_tab.running_changed.connect(self._on_tab_running_changed)
         self._split_tab.running_changed.connect(self._on_tab_running_changed)
         self._pages_tab.running_changed.connect(self._on_tab_running_changed)
         self._convert_tab.running_changed.connect(self._on_tab_running_changed)
+        self._security_tab.running_changed.connect(self._on_tab_running_changed)
 
         # Right-hand tool stack
         self._content_stack = QStackedWidget(self)
@@ -165,6 +168,7 @@ class MainWindow(QMainWindow):
         self._content_stack.addWidget(self._split_tab)
         self._content_stack.addWidget(self._pages_tab)
         self._content_stack.addWidget(self._convert_tab)
+        self._content_stack.addWidget(self._security_tab)
 
         # Left navigation sidebar
         self._sidebar = QFrame(self)
@@ -181,7 +185,14 @@ class MainWindow(QMainWindow):
         self._nav_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        for label_key in ("tab_compress", "tab_merge", "tab_split", "tab_pages", "tab_convert"):
+        for label_key in (
+            "tab_compress",
+            "tab_merge",
+            "tab_split",
+            "tab_pages",
+            "tab_convert",
+            "tab_security",
+        ):
             self._nav_list.addItem(QListWidgetItem(strings.get(label_key)))
         self._nav_list.setCurrentRow(0)
         self._nav_list.currentRowChanged.connect(self._on_nav_row_changed)
@@ -347,7 +358,7 @@ class MainWindow(QMainWindow):
             app.setApplicationName(strings.get("app_title"))
 
         for idx, key in enumerate(
-            ("tab_compress", "tab_merge", "tab_split", "tab_pages", "tab_convert")
+            ("tab_compress", "tab_merge", "tab_split", "tab_pages", "tab_convert", "tab_security")
         ):
             item = self._nav_list.item(idx)
             if item is not None:
@@ -370,6 +381,7 @@ class MainWindow(QMainWindow):
         self._split_tab.retranslate_ui()
         self._pages_tab.retranslate_ui()
         self._convert_tab.retranslate_ui()
+        self._security_tab.retranslate_ui()
 
     @property
     def compress_tab(self) -> CompressTab:
@@ -396,6 +408,11 @@ class MainWindow(QMainWindow):
         """Images <-> PDF conversion tool widget."""
         return self._convert_tab
 
+    @property
+    def security_tab(self) -> SecurityTab:
+        """PDF encryption, unlocking, and metadata cleanup tool widget."""
+        return self._security_tab
+
     def is_running(self) -> bool:
         """Return ``True`` while any tool is running a background write worker."""
         return (
@@ -404,6 +421,7 @@ class MainWindow(QMainWindow):
             or self._split_tab.is_running()
             or self._pages_tab.is_running()
             or self._convert_tab.is_running()
+            or self._security_tab.is_running()
         )
 
     def _on_nav_row_changed(self, row: int) -> None:
@@ -519,6 +537,8 @@ class MainWindow(QMainWindow):
 
     @property
     def _thread(self) -> QThread | None:
+        if self._security_tab._thread is not None:
+            return self._security_tab._thread
         if self._convert_tab._thread is not None:
             return self._convert_tab._thread
         if self._pages_tab._thread is not None:
@@ -583,6 +603,8 @@ class MainWindow(QMainWindow):
                 self._pages_tab.cancel_save()
             if self._convert_tab.is_running():
                 self._convert_tab.cancel_active_work()
+            if self._security_tab.is_running():
+                self._security_tab.cancel_active_work()
             event.ignore()
             return
         super().closeEvent(event)
