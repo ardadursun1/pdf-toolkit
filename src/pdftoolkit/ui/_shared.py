@@ -10,6 +10,7 @@ from pdftoolkit.core import (
     InvalidPageRangeError,
     InvalidPasswordError,
     InvalidTargetSizeError,
+    InvalidWatermarkError,
     PdfAccessError,
     PdfNotFoundError,
     PdfToolkitError,
@@ -28,6 +29,7 @@ ERROR_KEYS: dict[type[PdfToolkitError], str] = {
     InvalidPageEditError: "error_invalid_page_edit",
     InvalidPasswordError: "error_invalid_password",
     InvalidTargetSizeError: "error_invalid_target_size",
+    InvalidWatermarkError: "error_invalid_watermark",
 }
 
 _SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")

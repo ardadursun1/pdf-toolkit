@@ -48,7 +48,7 @@ def test_sidebar_opens_convert_tab_and_switches_modes(qapp: QApplication) -> Non
     window = MainWindow()
     window.show()
 
-    assert window.nav_list.count() == 6
+    assert window.nav_list.count() == 7
     assert window.tool_title(4) == strings.get("tab_convert")
 
     window.set_current_tool_index(4)

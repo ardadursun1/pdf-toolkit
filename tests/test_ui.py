@@ -570,14 +570,15 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
         window.show()
 
         assert window.sidebar.objectName() == "sidebar"
-        assert window.nav_list.count() == 6
-        assert window.content_stack.count() == 6
+        assert window.nav_list.count() == 7
+        assert window.content_stack.count() == 7
         assert window.tool_title(0) == strings.get("tab_compress")
         assert window.tool_title(1) == strings.get("tab_merge")
         assert window.tool_title(2) == strings.get("tab_split")
         assert window.tool_title(3) == strings.get("tab_pages")
         assert window.tool_title(4) == strings.get("tab_convert")
         assert window.tool_title(5) == strings.get("tab_security")
+        assert window.tool_title(6) == strings.get("tab_watermark")
         assert window.content_stack.currentWidget() is window.compress_tab
 
         window.nav_list.setCurrentRow(1)
@@ -2270,13 +2271,14 @@ def test_live_language_switch_retranslates_sidebar_and_all_tabs_without_losing_s
 
         assert strings.get_language() == "en"
         assert load_language_mode(settings) is LanguageMode.EN
-        assert [window.tool_title(i) for i in range(6)] == [
+        assert [window.tool_title(i) for i in range(7)] == [
             "Compress",
             "Merge",
             "Split",
             "Pages",
             "Convert",
             "Security",
+            "Watermark",
         ]
         assert window._language_label.text() == "Language"
         assert window._theme_label.text() == "Theme"
@@ -2311,13 +2313,14 @@ def test_live_language_switch_retranslates_sidebar_and_all_tabs_without_losing_s
         window.set_language_mode(LanguageMode.TR)
         assert strings.get_language() == "tr"
         assert load_language_mode(settings) is LanguageMode.TR
-        assert [window.tool_title(i) for i in range(6)] == [
+        assert [window.tool_title(i) for i in range(7)] == [
             "Sıkıştır",
             "Birleştir",
             "Böl",
             "Sayfalar",
             "Dönüştür",
             "Güvenlik",
+            "Filigran",
         ]
         assert window._language_label.text() == "Dil"
         assert window._theme_label.text() == "Tema"

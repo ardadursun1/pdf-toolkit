@@ -43,6 +43,7 @@ from pdftoolkit.ui.theme import (
     save_language_mode,
     save_theme_mode,
 )
+from pdftoolkit.ui.watermark_tab import WatermarkTab
 
 __all__ = ["MainWindow", "format_file_size"]
 
@@ -153,6 +154,7 @@ class MainWindow(QMainWindow):
         self._pages_tab = PagesTab(self)
         self._convert_tab = ConvertTab(self)
         self._security_tab = SecurityTab(self)
+        self._watermark_tab = WatermarkTab(self)
 
         self._compress_tab.running_changed.connect(self._on_tab_running_changed)
         self._merge_tab.running_changed.connect(self._on_tab_running_changed)
@@ -160,6 +162,7 @@ class MainWindow(QMainWindow):
         self._pages_tab.running_changed.connect(self._on_tab_running_changed)
         self._convert_tab.running_changed.connect(self._on_tab_running_changed)
         self._security_tab.running_changed.connect(self._on_tab_running_changed)
+        self._watermark_tab.running_changed.connect(self._on_tab_running_changed)
 
         # Right-hand tool stack
         self._content_stack = QStackedWidget(self)
@@ -169,6 +172,7 @@ class MainWindow(QMainWindow):
         self._content_stack.addWidget(self._pages_tab)
         self._content_stack.addWidget(self._convert_tab)
         self._content_stack.addWidget(self._security_tab)
+        self._content_stack.addWidget(self._watermark_tab)
 
         # Left navigation sidebar
         self._sidebar = QFrame(self)
@@ -192,6 +196,7 @@ class MainWindow(QMainWindow):
             "tab_pages",
             "tab_convert",
             "tab_security",
+            "tab_watermark",
         ):
             self._nav_list.addItem(QListWidgetItem(strings.get(label_key)))
         self._nav_list.setCurrentRow(0)
@@ -358,7 +363,15 @@ class MainWindow(QMainWindow):
             app.setApplicationName(strings.get("app_title"))
 
         for idx, key in enumerate(
-            ("tab_compress", "tab_merge", "tab_split", "tab_pages", "tab_convert", "tab_security")
+            (
+                "tab_compress",
+                "tab_merge",
+                "tab_split",
+                "tab_pages",
+                "tab_convert",
+                "tab_security",
+                "tab_watermark",
+            )
         ):
             item = self._nav_list.item(idx)
             if item is not None:
@@ -382,6 +395,7 @@ class MainWindow(QMainWindow):
         self._pages_tab.retranslate_ui()
         self._convert_tab.retranslate_ui()
         self._security_tab.retranslate_ui()
+        self._watermark_tab.retranslate_ui()
 
     @property
     def compress_tab(self) -> CompressTab:
@@ -413,6 +427,11 @@ class MainWindow(QMainWindow):
         """PDF encryption, unlocking, and metadata cleanup tool widget."""
         return self._security_tab
 
+    @property
+    def watermark_tab(self) -> WatermarkTab:
+        """Text/image watermarking and page numbering tool widget."""
+        return self._watermark_tab
+
     def is_running(self) -> bool:
         """Return ``True`` while any tool is running a background write worker."""
         return (
@@ -422,6 +441,7 @@ class MainWindow(QMainWindow):
             or self._pages_tab.is_running()
             or self._convert_tab.is_running()
             or self._security_tab.is_running()
+            or self._watermark_tab.is_running()
         )
 
     def _on_nav_row_changed(self, row: int) -> None:
@@ -537,6 +557,8 @@ class MainWindow(QMainWindow):
 
     @property
     def _thread(self) -> QThread | None:
+        if self._watermark_tab._thread is not None:
+            return self._watermark_tab._thread
         if self._security_tab._thread is not None:
             return self._security_tab._thread
         if self._convert_tab._thread is not None:
@@ -605,6 +627,8 @@ class MainWindow(QMainWindow):
                 self._convert_tab.cancel_active_work()
             if self._security_tab.is_running():
                 self._security_tab.cancel_active_work()
+            if self._watermark_tab.is_running():
+                self._watermark_tab.cancel_active_work()
             event.ignore()
             return
         super().closeEvent(event)

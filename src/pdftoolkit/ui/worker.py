@@ -21,6 +21,9 @@ from pdftoolkit.core import (
     MergeResult,
     MetadataCleanResult,
     PageEditResult,
+    PageNumberFormat,
+    PageNumberPosition,
+    PageNumberResult,
     PageSizePreset,
     PageSpec,
     PdfToImagesResult,
@@ -28,6 +31,11 @@ from pdftoolkit.core import (
     SplitMode,
     SplitResult,
     TargetSizeResult,
+    WatermarkPosition,
+    WatermarkResult,
+    add_image_watermark,
+    add_page_numbers,
+    add_text_watermark,
     clean_pdf_metadata,
     compress_batch,
     compress_pdf,
@@ -841,6 +849,252 @@ class CleanMetadataWorker(QObject):
             result: MetadataCleanResult = clean_pdf_metadata(
                 self._source,
                 password=self._password,
+                output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class TextWatermarkWorker(QObject):
+    """Runs ``add_text_watermark`` on a worker ``QThread`` with cooperative cancellation."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        text: str,
+        *,
+        opacity: float = 0.3,
+        angle: float = 45.0,
+        font_size: int = 48,
+        color: tuple[int, int, int] = (128, 128, 128),
+        position: WatermarkPosition = WatermarkPosition.CENTER,
+        page_ranges: str | None = None,
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._text = text
+        self._opacity = opacity
+        self._angle = angle
+        self._font_size = font_size
+        self._color = color
+        self._position = position
+        self._page_ranges = page_ranges
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``add_text_watermark`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: WatermarkResult = add_text_watermark(
+                self._source,
+                self._text,
+                opacity=self._opacity,
+                angle=self._angle,
+                font_size=self._font_size,
+                color=self._color,
+                position=self._position,
+                page_ranges=self._page_ranges,
+                output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class ImageWatermarkWorker(QObject):
+    """Runs ``add_image_watermark`` on a worker ``QThread`` with cooperative cancellation."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        image_path: Path,
+        *,
+        opacity: float = 0.3,
+        scale: float = 0.3,
+        angle: float = 0.0,
+        position: WatermarkPosition = WatermarkPosition.CENTER,
+        page_ranges: str | None = None,
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._image_path = Path(image_path)
+        self._opacity = opacity
+        self._scale = scale
+        self._angle = angle
+        self._position = position
+        self._page_ranges = page_ranges
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``add_image_watermark`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: WatermarkResult = add_image_watermark(
+                self._source,
+                self._image_path,
+                opacity=self._opacity,
+                scale=self._scale,
+                angle=self._angle,
+                position=self._position,
+                page_ranges=self._page_ranges,
+                output=self._output,
+                progress=self._on_progress,
+                is_cancelled=self.is_cancelled,
+            )
+        except CancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(exc)
+            return
+
+        self.finished.emit(result)
+
+
+class PageNumberWorker(QObject):
+    """Runs ``add_page_numbers`` on a worker ``QThread`` with cooperative cancellation."""
+
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(object)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        source: Path,
+        *,
+        position: PageNumberPosition = PageNumberPosition.BOTTOM_CENTER,
+        number_format: PageNumberFormat = PageNumberFormat.PAGE_OF_TOTAL,
+        start_number: int = 1,
+        font_size: int = 12,
+        margin_pt: float = 24.0,
+        color: tuple[int, int, int] = (30, 30, 30),
+        page_ranges: str | None = None,
+        output: Path | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source = Path(source)
+        self._position = position
+        self._number_format = number_format
+        self._start_number = start_number
+        self._font_size = font_size
+        self._margin_pt = margin_pt
+        self._color = color
+        self._page_ranges = page_ranges
+        self._output = Path(output) if output is not None else None
+        self._cancel_event = threading.Event()
+
+    @property
+    def source(self) -> Path:
+        """Source PDF path."""
+        return self._source
+
+    @property
+    def output(self) -> Path | None:
+        """Desired output PDF path."""
+        return self._output
+
+    @Slot()
+    def cancel(self) -> None:
+        """Request cooperative cancellation."""
+        self._cancel_event.set()
+
+    def is_cancelled(self) -> bool:
+        """Return ``True`` if cancellation has been requested."""
+        return self._cancel_event.is_set()
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self.progress.emit(done, total)
+
+    @Slot()
+    def run(self) -> None:
+        """Execute ``add_page_numbers`` and emit ``finished``, ``cancelled``, or ``failed``."""
+        try:
+            result: PageNumberResult = add_page_numbers(
+                self._source,
+                position=self._position,
+                number_format=self._number_format,
+                start_number=self._start_number,
+                font_size=self._font_size,
+                margin_pt=self._margin_pt,
+                color=self._color,
+                page_ranges=self._page_ranges,
                 output=self._output,
                 progress=self._on_progress,
                 is_cancelled=self.is_cancelled,

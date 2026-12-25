@@ -79,7 +79,7 @@ def test_sidebar_opens_security_tab_and_switches_modes(qapp: QApplication) -> No
     window = MainWindow()
     window.show()
 
-    assert window.nav_list.count() == 6
+    assert window.nav_list.count() == 7
     assert window.tool_title(5) == strings.get("tab_security")
 
     window.set_current_tool_index(5)
