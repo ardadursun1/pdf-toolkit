@@ -4,8 +4,10 @@ import pytest
 
 from pdftoolkit.core.paths import (
     default_edited_output_path,
+    default_images_pdf_output_path,
     default_merged_output_path,
     default_output_path,
+    default_pdf_image_output_path,
     default_split_output_path,
     next_available_path,
     reserve_output_path,
@@ -169,3 +171,31 @@ def test_default_edited_output_path_default_dir_custom_dir_and_reserved_names(
     reserved_stem_target = default_edited_output_path(tmp_path / "CON.draft.pdf")
     with pytest.raises(PdfWriteError):
         reserve_output_path(reserved_stem_target)
+
+
+def test_default_convert_output_paths_and_reserved_names(tmp_path: Path) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    first_img = tmp_path / "Foto 01.JPG"
+    custom_dir = tmp_path / "cikti"
+    custom_dir.mkdir()
+
+    assert default_images_pdf_output_path(first_img) == tmp_path / "Foto 01_images.pdf"
+    assert (
+        default_images_pdf_output_path(first_img, custom_dir) == custom_dir / "Foto 01_images.pdf"
+    )
+
+    pdf_src = tmp_path / "Belge.PDF"
+    assert default_pdf_image_output_path(pdf_src, 1, 9, "PNG") == tmp_path / "Belge_page_01.png"
+    assert (
+        default_pdf_image_output_path(pdf_src, 7, 120, ".JPG", custom_dir)
+        == custom_dir / "Belge_page_007.jpg"
+    )
+
+    for bad_dir_name in ("NUL", "CON.pdf", "aux", "COM2"):
+        with pytest.raises(PdfWriteError):
+            reserve_output_path(default_images_pdf_output_path(first_img, tmp_path / bad_dir_name))
+        with pytest.raises(PdfWriteError):
+            reserve_output_path(
+                default_pdf_image_output_path(pdf_src, 1, 5, "png", tmp_path / bad_dir_name)
+            )

@@ -102,3 +102,11 @@ class InvalidTargetSizeError(PdfToolkitError):
     ) -> None:
         super().__init__(path, message)
         self.reason = message
+
+
+class InvalidImageError(PdfToolkitError):
+    """The image file has an unsupported format, is corrupted, or exceeds safety limits."""
+
+    def __init__(self, path: Path, reason: str = "Invalid or unsupported image file") -> None:
+        super().__init__(path, reason)
+        self.reason = reason

@@ -8,6 +8,7 @@ from pdftoolkit.core.errors import PdfWriteError
 PDF_SUFFIX = ".pdf"
 MERGED_TAG = "merged"
 EDITED_TAG = "edited"
+IMAGES_PDF_TAG = "images"
 MAX_NUMBERED_CANDIDATES = 10_000
 WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -98,6 +99,41 @@ def default_edited_output_path(source: Path, output_dir: Path | None = None) -> 
     if output_dir is None:
         return default_path
     return Path(output_dir) / default_path.name
+
+
+def default_images_pdf_output_path(first_image: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<stem>_images.pdf`` in ``output_dir`` or next to ``first_image``.
+
+    Args:
+        first_image: The first input image file whose stem is used for naming.
+        output_dir: Optional target folder; defaults to ``first_image.parent``.
+    """
+    return default_output_path(Path(first_image), IMAGES_PDF_TAG, output_dir=output_dir)
+
+
+def default_pdf_image_output_path(
+    source: Path,
+    page_number: int,
+    total_pages: int,
+    ext: str,
+    output_dir: Path | None = None,
+) -> Path:
+    """Return zero-padded ``<dir>/<stem>_page_01.<ext>`` for an exported PDF page.
+
+    Args:
+        source: The input PDF file whose stem is used for naming.
+        page_number: 1-based page number to include in the filename.
+        total_pages: Total page count of ``source`` (controls zero-padding width).
+        ext: Output file extension such as ``"png"`` or ``"jpg"`` (leading dot optional).
+        output_dir: Optional target folder; defaults to ``source.parent``.
+    """
+    src = Path(source)
+    clean_ext = ext.lstrip(".").lower()
+    width = max(2, len(str(max(1, total_pages))))
+    filename = f"{src.stem}_page_{page_number:0{width}d}.{clean_ext}"
+    if output_dir is None:
+        return src.with_name(filename)
+    return Path(output_dir) / filename
 
 
 def _candidates(desired: Path) -> Iterator[Path]:
