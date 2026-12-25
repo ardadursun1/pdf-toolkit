@@ -1,17 +1,24 @@
-"""Main application window hosting Compress, Merge, Split, and Pages tabs."""
+"""Main application window with left navigation sidebar, stacked tools, and theme switcher."""
 
 from pathlib import Path
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QSettings, Qt, QThread
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QComboBox,
+    QFrame,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QTabWidget,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -24,11 +31,46 @@ from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.merge_tab import MergeTab
 from pdftoolkit.ui.pages_tab import PagesTab
 from pdftoolkit.ui.split_tab import SplitTab
+from pdftoolkit.ui.theme import ThemeMode, apply_theme, load_theme_mode, save_theme_mode
 
 __all__ = ["MainWindow", "format_file_size"]
 
+_SIDEBAR_WIDTH = 165
+
 # Colors come exclusively from palette(...) roles so light and dark themes render cleanly.
 _WINDOW_STYLE_SHEET = """
+#sidebar {
+    background-color: palette(alternate-base);
+    border-right: 1px solid palette(mid);
+}
+#sidebarNav {
+    background-color: transparent;
+    color: palette(window-text);
+    border: none;
+    outline: 0;
+    font-weight: 600;
+}
+#sidebarNav::item {
+    padding: 9px 12px;
+    margin: 2px 0;
+    border-radius: 6px;
+}
+#sidebarNav::item:hover:!selected {
+    background-color: palette(button);
+}
+#sidebarNav::item:selected {
+    background-color: palette(highlight);
+    color: palette(highlighted-text);
+}
+#sidebarDivider {
+    background-color: palette(mid);
+    border: none;
+    max-height: 1px;
+}
+#sidebarThemeLabel {
+    color: palette(window-text);
+    font-weight: 600;
+}
 QGroupBox {
     border: 1px solid palette(mid);
     border-radius: 8px;
@@ -79,14 +121,15 @@ QGroupBox::title {
 
 
 class MainWindow(QMainWindow):
-    """Top-level tabbed window hosting PDF compression, merging, splitting, and page editing."""
+    """Top-level window with left sidebar navigation, tool stack, and persistent theme selector."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle(strings.get("app_title"))
-        self.resize(720, 720)
+        self.resize(880, 740)
         self.setStyleSheet(_WINDOW_STYLE_SHEET)
 
+        self._settings = settings
         self._close_after_stop: bool = False
 
         self._compress_tab = CompressTab(self)
@@ -99,47 +142,166 @@ class MainWindow(QMainWindow):
         self._split_tab.running_changed.connect(self._on_tab_running_changed)
         self._pages_tab.running_changed.connect(self._on_tab_running_changed)
 
-        self._tab_widget = QTabWidget(self)
-        self._tab_widget.addTab(self._compress_tab, strings.get("tab_compress"))
-        self._tab_widget.addTab(self._merge_tab, strings.get("tab_merge"))
-        self._tab_widget.addTab(self._split_tab, strings.get("tab_split"))
-        self._tab_widget.addTab(self._pages_tab, strings.get("tab_pages"))
+        # Right-hand tool stack
+        self._content_stack = QStackedWidget(self)
+        self._content_stack.addWidget(self._compress_tab)
+        self._content_stack.addWidget(self._merge_tab)
+        self._content_stack.addWidget(self._split_tab)
+        self._content_stack.addWidget(self._pages_tab)
+
+        # Left navigation sidebar
+        self._sidebar = QFrame(self)
+        self._sidebar.setObjectName("sidebar")
+        self._sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._sidebar.setFixedWidth(_SIDEBAR_WIDTH)
+
+        sidebar_layout = QVBoxLayout(self._sidebar)
+        sidebar_layout.setContentsMargins(10, 12, 10, 12)
+        sidebar_layout.setSpacing(8)
+
+        self._nav_list = QListWidget(self._sidebar)
+        self._nav_list.setObjectName("sidebarNav")
+        self._nav_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        for label_key in ("tab_compress", "tab_merge", "tab_split", "tab_pages"):
+            self._nav_list.addItem(QListWidgetItem(strings.get(label_key)))
+        self._nav_list.setCurrentRow(0)
+        self._nav_list.currentRowChanged.connect(self._on_nav_row_changed)
+        self._nav_list.itemSelectionChanged.connect(self._ensure_nav_selection)
+        sidebar_layout.addWidget(self._nav_list, 1)
+
+        divider = QFrame(self._sidebar)
+        divider.setObjectName("sidebarDivider")
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setFixedHeight(1)
+        sidebar_layout.addWidget(divider)
+
+        self._theme_label = QLabel(strings.get("theme_label"), self._sidebar)
+        self._theme_label.setObjectName("sidebarThemeLabel")
+        sidebar_layout.addWidget(self._theme_label)
+
+        self._theme_combo = QComboBox(self._sidebar)
+        self._theme_combo.setObjectName("themeCombo")
+        self._theme_combo.addItem(strings.get("theme_system"), ThemeMode.SYSTEM.value)
+        self._theme_combo.addItem(strings.get("theme_light"), ThemeMode.LIGHT.value)
+        self._theme_combo.addItem(strings.get("theme_dark"), ThemeMode.DARK.value)
+
+        initial_mode = load_theme_mode(self._settings)
+        initial_index = self._theme_combo.findData(initial_mode.value)
+        if initial_index >= 0:
+            self._theme_combo.setCurrentIndex(initial_index)
+        if self._settings is not None:
+            app = QApplication.instance()
+            if isinstance(app, QApplication):
+                apply_theme(app, initial_mode)
+        self._theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        sidebar_layout.addWidget(self._theme_combo)
+
+        content_wrapper = QWidget(self)
+        content_layout = QVBoxLayout(content_wrapper)
+        content_layout.setContentsMargins(8, 8, 12, 8)
+        content_layout.setSpacing(0)
+        content_layout.addWidget(self._content_stack)
 
         container = QWidget(self)
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.addWidget(self._tab_widget)
+        root_layout = QHBoxLayout(container)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        root_layout.addWidget(self._sidebar)
+        root_layout.addWidget(content_wrapper, 1)
         self.setCentralWidget(container)
 
-    # --- Tab accessors ----------------------------------------------------------
+    # --- Sidebar, stack, and theme accessors ------------------------------------
 
     @property
-    def tab_widget(self) -> QTabWidget:
-        """Primary ``QTabWidget`` containing the Compress and Merge tabs."""
-        return self._tab_widget
+    def sidebar(self) -> QFrame:
+        """Left sidebar panel hosting tool navigation and theme selector."""
+        return self._sidebar
+
+    @property
+    def nav_list(self) -> QListWidget:
+        """Sidebar ``QListWidget`` containing the four tool navigation items."""
+        return self._nav_list
+
+    @property
+    def content_stack(self) -> QStackedWidget:
+        """Primary ``QStackedWidget`` hosting Compress, Merge, Split, and Pages panels."""
+        return self._content_stack
+
+    @property
+    def theme_combo(self) -> QComboBox:
+        """Sidebar ``QComboBox`` controlling System / Light / Dark theme mode."""
+        return self._theme_combo
+
+    def current_tool_index(self) -> int:
+        """Return the 0-based index of the currently active tool page."""
+        return self._content_stack.currentIndex()
+
+    def set_current_tool_index(self, index: int) -> None:
+        """Switch to tool ``index`` unless navigation is locked by a running worker."""
+        if self.is_running() and index != self._content_stack.currentIndex():
+            return
+        if 0 <= index < self._content_stack.count():
+            self._nav_list.setCurrentRow(index)
+            self._content_stack.setCurrentIndex(index)
+
+    def tool_title(self, index: int) -> str:
+        """Return the localized sidebar label for tool ``index``."""
+        item = self._nav_list.item(index)
+        return item.text() if item is not None else ""
+
+    def is_tool_enabled(self, index: int) -> bool:
+        """Return ``True`` when sidebar navigation allows selecting tool ``index``."""
+        item = self._nav_list.item(index)
+        if item is None or not self._nav_list.isEnabled():
+            return False
+        return bool(item.flags() & Qt.ItemFlag.ItemIsEnabled)
+
+    def theme_mode(self) -> ThemeMode:
+        """Return the currently selected ``ThemeMode``."""
+        data = self._theme_combo.currentData()
+        if isinstance(data, ThemeMode):
+            return data
+        if isinstance(data, str):
+            try:
+                return ThemeMode(data)
+            except ValueError:
+                return ThemeMode.SYSTEM
+        return ThemeMode.SYSTEM
+
+    def set_theme_mode(self, mode: ThemeMode) -> None:
+        """Select ``mode`` in the sidebar theme combo box, applying and persisting it."""
+        idx = self._theme_combo.findData(mode.value)
+        if idx < 0:
+            return
+        if self._theme_combo.currentIndex() == idx:
+            self._apply_and_persist_theme(mode)
+        else:
+            self._theme_combo.setCurrentIndex(idx)
 
     @property
     def compress_tab(self) -> CompressTab:
-        """Single-PDF compression tab widget."""
+        """Single-PDF, target-size, and batch compression tool widget."""
         return self._compress_tab
 
     @property
     def merge_tab(self) -> MergeTab:
-        """Multi-PDF merge tab widget."""
+        """Multi-PDF merge tool widget."""
         return self._merge_tab
 
     @property
     def split_tab(self) -> SplitTab:
-        """Single-PDF split tab widget."""
+        """Single-PDF split tool widget."""
         return self._split_tab
 
     @property
     def pages_tab(self) -> PagesTab:
-        """Interactive page preview, rotate, reorder, and delete tab widget."""
+        """Interactive page preview, rotate, reorder, and delete tool widget."""
         return self._pages_tab
 
     def is_running(self) -> bool:
-        """Return ``True`` while any tab is running a background write worker."""
+        """Return ``True`` while any tool is running a background write worker."""
         return (
             self._compress_tab.is_running()
             or self._merge_tab.is_running()
@@ -147,12 +309,39 @@ class MainWindow(QMainWindow):
             or self._pages_tab.is_running()
         )
 
+    def _on_nav_row_changed(self, row: int) -> None:
+        if 0 <= row < self._content_stack.count():
+            self._content_stack.setCurrentIndex(row)
+
+    def _ensure_nav_selection(self) -> None:
+        row = self._nav_list.currentRow()
+        if not self._nav_list.selectedItems() and 0 <= row < self._nav_list.count():
+            item = self._nav_list.item(row)
+            if item is not None:
+                item.setSelected(True)
+
+    def _on_theme_combo_changed(self, _index: int) -> None:
+        self._apply_and_persist_theme(self.theme_mode())
+
+    def _apply_and_persist_theme(self, mode: ThemeMode) -> None:
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_theme(app, mode)
+        save_theme_mode(mode, self._settings)
+
     def _on_tab_running_changed(self, _tab_running: bool) -> None:
         running = self.is_running()
-        active_index = self._tab_widget.currentIndex()
-        for idx in range(self._tab_widget.count()):
-            self._tab_widget.setTabEnabled(idx, not running or idx == active_index)
-        self._tab_widget.tabBar().setEnabled(not running)
+        active_index = self._content_stack.currentIndex()
+        for idx in range(self._nav_list.count()):
+            item = self._nav_list.item(idx)
+            if item is None:
+                continue
+            flags = item.flags()
+            if not running or idx == active_index:
+                item.setFlags(flags | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            else:
+                item.setFlags(flags & ~(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable))
+        self._nav_list.setEnabled(not running)
 
         if not running and self._close_after_stop:
             self._close_after_stop = False

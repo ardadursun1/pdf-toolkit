@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from pdftoolkit import strings
 from pdftoolkit.ui.main_window import MainWindow
+from pdftoolkit.ui.theme import apply_theme, capture_system_palette, load_theme_mode
 
 
 def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -24,6 +25,10 @@ def main() -> int:
 
     args, qt_args = _parse_args(sys.argv)
     app = QApplication([sys.argv[0], *qt_args])
+    app.setStyle("Fusion")
+    capture_system_palette(app)
+    apply_theme(app, load_theme_mode())
+
     strings.set_language(QLocale.system().name())
     app.setApplicationName(strings.get("app_title"))
 

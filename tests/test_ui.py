@@ -8,8 +8,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pikepdf
 import pytest
-from PySide6.QtCore import QEventLoop, QMimeData, QPointF, Qt, QThread, QTimer, QUrl
-from PySide6.QtGui import QColor, QDropEvent, QGuiApplication, QImage
+from PySide6.QtCore import QEventLoop, QMimeData, QPointF, QSettings, Qt, QThread, QTimer, QUrl
+from PySide6.QtGui import QColor, QDropEvent, QGuiApplication, QImage, QPalette
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -30,6 +30,13 @@ from pdftoolkit.core import (
     SplitResult,
 )
 from pdftoolkit.ui.main_window import MainWindow
+from pdftoolkit.ui.theme import (
+    ThemeMode,
+    apply_theme,
+    capture_system_palette,
+    load_theme_mode,
+    save_theme_mode,
+)
 from pdftoolkit.ui.worker import (
     BatchCompressionWorker,
     CompressionWorker,
@@ -558,27 +565,29 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
         window = MainWindow()
         window.show()
 
-        assert window.tab_widget.count() == 4
-        assert window.tab_widget.tabText(0) == strings.get("tab_compress")
-        assert window.tab_widget.tabText(1) == strings.get("tab_merge")
-        assert window.tab_widget.tabText(2) == strings.get("tab_split")
-        assert window.tab_widget.tabText(3) == strings.get("tab_pages")
-        assert window.tab_widget.currentWidget() is window.compress_tab
+        assert window.sidebar.objectName() == "sidebar"
+        assert window.nav_list.count() == 4
+        assert window.content_stack.count() == 4
+        assert window.tool_title(0) == strings.get("tab_compress")
+        assert window.tool_title(1) == strings.get("tab_merge")
+        assert window.tool_title(2) == strings.get("tab_split")
+        assert window.tool_title(3) == strings.get("tab_pages")
+        assert window.content_stack.currentWidget() is window.compress_tab
 
-        window.tab_widget.setCurrentIndex(1)
-        assert window.tab_widget.currentWidget() is window.merge_tab
+        window.nav_list.setCurrentRow(1)
+        assert window.content_stack.currentWidget() is window.merge_tab
 
-        window.tab_widget.setCurrentIndex(2)
-        assert window.tab_widget.currentWidget() is window.split_tab
+        window.nav_list.setCurrentRow(2)
+        assert window.content_stack.currentWidget() is window.split_tab
 
-        window.tab_widget.setCurrentIndex(3)
-        assert window.tab_widget.currentWidget() is window.pages_tab
+        window.nav_list.setCurrentRow(3)
+        assert window.content_stack.currentWidget() is window.pages_tab
 
-        window.tab_widget.setCurrentIndex(0)
-        assert window.tab_widget.currentWidget() is window.compress_tab
+        window.set_current_tool_index(0)
+        assert window.content_stack.currentWidget() is window.compress_tab
         window.close()
 
-    # Verify inactive tab and tab bar are disabled while a job is running
+    # Verify sidebar navigation and inactive items are locked while a job is running
     strings.set_language("tr")
     window = MainWindow()
     window.show()
@@ -587,10 +596,12 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     window.start_compression()
 
     assert window.is_running()
-    assert not window.tab_widget.isTabEnabled(1)
-    assert not window.tab_widget.isTabEnabled(2)
-    assert not window.tab_widget.isTabEnabled(3)
-    assert not window.tab_widget.tabBar().isEnabled()
+    assert not window.is_tool_enabled(1)
+    assert not window.is_tool_enabled(2)
+    assert not window.is_tool_enabled(3)
+    assert not window.nav_list.isEnabled()
+    window.set_current_tool_index(1)
+    assert window.content_stack.currentWidget() is window.compress_tab
 
     loop = QEventLoop()
     assert window._thread is not None
@@ -600,11 +611,11 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     qapp.processEvents()
 
     assert not window.is_running()
-    assert window.tab_widget.isTabEnabled(0)
-    assert window.tab_widget.isTabEnabled(1)
-    assert window.tab_widget.isTabEnabled(2)
-    assert window.tab_widget.isTabEnabled(3)
-    assert window.tab_widget.tabBar().isEnabled()
+    assert window.is_tool_enabled(0)
+    assert window.is_tool_enabled(1)
+    assert window.is_tool_enabled(2)
+    assert window.is_tool_enabled(3)
+    assert window.nav_list.isEnabled()
     window.close()
 
 
@@ -814,7 +825,7 @@ def test_merge_tab_end_to_end_reordered_merge_and_integrity_warnings(
     strings.set_language("tr")
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(1)
+    window.set_current_tool_index(1)
     merge_tab = window.merge_tab
 
     # Build doc_1 (PDF/A-1 + signature, 1 page) and doc_2 (owner-encrypted, 2 pages)
@@ -879,7 +890,7 @@ def test_merge_tab_end_to_end_reordered_merge_and_integrity_warnings(
 
     merge_tab.start_merge()
     assert window.is_running()
-    assert not window.tab_widget.isTabEnabled(0)
+    assert not window.is_tool_enabled(0)
     assert not merge_tab.merge_button.isEnabled()
 
     loop = QEventLoop()
@@ -921,7 +932,7 @@ def test_window_close_while_merging_cancels_cooperatively_without_terminate(
     strings.set_language("tr")
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(1)
+    window.set_current_tool_index(1)
     merge_tab = window.merge_tab
 
     # Queue several real PDFs so the merge worker is active when window.close() fires
@@ -959,7 +970,7 @@ def test_split_tab_initial_state_button_activation_and_mode_toggles(
 ) -> None:
     strings.set_language("tr")
     window = MainWindow()
-    window.tab_widget.setCurrentIndex(2)
+    window.set_current_tool_index(2)
     split_tab = window.split_tab
 
     # No PDF loaded: split & change folder disabled; RANGES mode default
@@ -1162,16 +1173,16 @@ def test_split_worker_and_tab_end_to_end_all_three_modes_and_integrity_warnings(
 
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(2)
+    window.set_current_tool_index(2)
     split_tab = window.split_tab
     split_tab.load_pdf(flagged_src)
 
     def run_current_split_and_wait() -> None:
         split_tab.start_split()
         assert window.is_running()
-        assert not window.tab_widget.isTabEnabled(0)
-        assert not window.tab_widget.isTabEnabled(1)
-        assert not window.tab_widget.tabBar().isEnabled()
+        assert not window.is_tool_enabled(0)
+        assert not window.is_tool_enabled(1)
+        assert not window.nav_list.isEnabled()
         loop = QEventLoop()
         assert split_tab._thread is not None
         split_tab._thread.finished.connect(loop.quit)
@@ -1240,7 +1251,7 @@ def test_window_close_while_splitting_cancels_cooperatively_without_terminate(
 
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(2)
+    window.set_current_tool_index(2)
     split_tab = window.split_tab
     split_tab.load_pdf(many_pages_pdf)
     split_tab.set_output_directory(out_dir)
@@ -1249,8 +1260,8 @@ def test_window_close_while_splitting_cancels_cooperatively_without_terminate(
     with patch.object(QThread, "terminate") as mock_terminate:
         split_tab.start_split()
         assert window.is_running()
-        assert not window.tab_widget.isTabEnabled(0)
-        assert not window.tab_widget.isTabEnabled(1)
+        assert not window.is_tool_enabled(0)
+        assert not window.is_tool_enabled(1)
 
         window.close()
 
@@ -1274,7 +1285,7 @@ def test_pages_tab_initial_state_placeholder_cards_and_invalid_file_rejection(
 ) -> None:
     strings.set_language("tr")
     window = MainWindow()
-    window.tab_widget.setCurrentIndex(3)
+    window.set_current_tool_index(3)
     pages_tab = window.pages_tab
 
     # No PDF loaded: Save, folder, and all toolbar buttons disabled
@@ -1453,7 +1464,7 @@ def test_thumbnail_worker_qimage_rendering_source_index_mapping_and_cancel(
     four_page_pdf = _make_labeled_ui_pdf(tmp_path / "four.pdf", ["P1", "P2", "P3", "P4"])
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(3)
+    window.set_current_tool_index(3)
     pages_tab = window.pages_tab
     pages_tab.load_pdf(four_page_pdf, auto_start_thumbnails=False)
 
@@ -1569,7 +1580,7 @@ def test_pages_tab_and_worker_end_to_end_save_rotations_order_and_warnings(
 
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(3)
+    window.set_current_tool_index(3)
     pages_tab = window.pages_tab
     pages_tab.load_pdf(flagged_src, auto_start_thumbnails=False)
     pages_tab.set_output_directory(out_dir)
@@ -1603,10 +1614,10 @@ def test_pages_tab_and_worker_end_to_end_save_rotations_order_and_warnings(
 
     pages_tab.start_save()
     assert window.is_running()
-    assert not window.tab_widget.isTabEnabled(0)
-    assert not window.tab_widget.isTabEnabled(1)
-    assert not window.tab_widget.isTabEnabled(2)
-    assert not window.tab_widget.tabBar().isEnabled()
+    assert not window.is_tool_enabled(0)
+    assert not window.is_tool_enabled(1)
+    assert not window.is_tool_enabled(2)
+    assert not window.nav_list.isEnabled()
 
     loop = QEventLoop()
     assert pages_tab._thread is not None
@@ -1653,7 +1664,7 @@ def test_window_close_while_saving_pages_cancels_cooperatively_without_terminate
 
     window = MainWindow()
     window.show()
-    window.tab_widget.setCurrentIndex(3)
+    window.set_current_tool_index(3)
     pages_tab = window.pages_tab
     pages_tab.load_pdf(many_pages_pdf, auto_start_thumbnails=False)
     pages_tab.set_output_directory(out_dir)
@@ -1661,9 +1672,9 @@ def test_window_close_while_saving_pages_cancels_cooperatively_without_terminate
     with patch.object(QThread, "terminate") as mock_terminate:
         pages_tab.start_save()
         assert window.is_running()
-        assert not window.tab_widget.isTabEnabled(0)
-        assert not window.tab_widget.isTabEnabled(1)
-        assert not window.tab_widget.isTabEnabled(2)
+        assert not window.is_tool_enabled(0)
+        assert not window.is_tool_enabled(1)
+        assert not window.is_tool_enabled(2)
 
         window.close()
 
@@ -2028,10 +2039,10 @@ def test_window_locks_tabs_and_cancels_cooperatively_on_close_for_target_and_bat
     with patch.object(QThread, "terminate") as mock_terminate_a:
         win_target.start_compression()
         assert win_target.is_running()
-        assert not win_target.tab_widget.isTabEnabled(1)
-        assert not win_target.tab_widget.isTabEnabled(2)
-        assert not win_target.tab_widget.isTabEnabled(3)
-        assert not win_target.tab_widget.tabBar().isEnabled()
+        assert not win_target.is_tool_enabled(1)
+        assert not win_target.is_tool_enabled(2)
+        assert not win_target.is_tool_enabled(3)
+        assert not win_target.nav_list.isEnabled()
 
         win_target.close()
         loop_a = QEventLoop()
@@ -2063,10 +2074,10 @@ def test_window_locks_tabs_and_cancels_cooperatively_on_close_for_target_and_bat
     with patch.object(QThread, "terminate") as mock_terminate_b:
         win_batch.start_compression()
         assert win_batch.is_running()
-        assert not win_batch.tab_widget.isTabEnabled(1)
-        assert not win_batch.tab_widget.isTabEnabled(2)
-        assert not win_batch.tab_widget.isTabEnabled(3)
-        assert not win_batch.tab_widget.tabBar().isEnabled()
+        assert not win_batch.is_tool_enabled(1)
+        assert not win_batch.is_tool_enabled(2)
+        assert not win_batch.is_tool_enabled(3)
+        assert not win_batch.nav_list.isEnabled()
 
         win_batch.close()
         loop_b = QEventLoop()
@@ -2079,3 +2090,72 @@ def test_window_locks_tabs_and_cancels_cooperatively_on_close_for_target_and_bat
         mock_terminate_b.assert_not_called()
         assert not win_batch.is_running()
         assert not list(batch_out_dir.glob(".*.tmp"))
+
+
+def test_sidebar_theme_selector_updates_palette_and_persists_in_isolated_qsettings(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    strings.set_language("tr")
+    ini_path = tmp_path / "theme_settings.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+
+    original_style = qapp.style().objectName()
+    qapp.setStyle("Fusion")
+    captured_system = capture_system_palette(qapp)
+
+    try:
+        assert load_theme_mode(settings) is ThemeMode.SYSTEM
+
+        win1 = MainWindow(settings=settings)
+        win1.show()
+        assert win1.theme_combo.count() == 3
+        assert win1.theme_mode() is ThemeMode.SYSTEM
+
+        # Switch to DARK via combo box -> dark Window color, bright WindowText, saved to INI
+        dark_idx = win1.theme_combo.findData(ThemeMode.DARK)
+        assert dark_idx >= 0
+        win1.theme_combo.setCurrentIndex(dark_idx)
+        assert win1.theme_mode() is ThemeMode.DARK
+        assert load_theme_mode(settings) is ThemeMode.DARK
+        assert qapp.palette().color(QPalette.ColorRole.Window).lightness() < 60
+        assert qapp.palette().color(QPalette.ColorRole.WindowText).lightness() > 200
+
+        # Switch to LIGHT -> bright Window color, dark WindowText, saved to INI
+        win1.set_theme_mode(ThemeMode.LIGHT)
+        assert win1.theme_mode() is ThemeMode.LIGHT
+        assert load_theme_mode(settings) is ThemeMode.LIGHT
+        assert qapp.palette().color(QPalette.ColorRole.Window).lightness() > 200
+        assert qapp.palette().color(QPalette.ColorRole.WindowText).lightness() < 60
+
+        # Persist DARK, close window, reset app palette to LIGHT, then reopen with same INI
+        win1.set_theme_mode(ThemeMode.DARK)
+        win1.close()
+        apply_theme(qapp, ThemeMode.LIGHT)
+        assert qapp.palette().color(QPalette.ColorRole.Window).lightness() > 200
+
+        reloaded_settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+        win2 = MainWindow(settings=reloaded_settings)
+        win2.show()
+        assert win2.theme_mode() is ThemeMode.DARK
+        assert qapp.palette().color(QPalette.ColorRole.Window).lightness() < 60
+
+        # Switch back to SYSTEM -> restores captured startup palette
+        win2.set_theme_mode(ThemeMode.SYSTEM)
+        assert win2.theme_mode() is ThemeMode.SYSTEM
+        assert load_theme_mode(reloaded_settings) is ThemeMode.SYSTEM
+        assert qapp.palette().color(QPalette.ColorRole.Window) == captured_system.color(
+            QPalette.ColorRole.Window
+        )
+        win2.close()
+
+        # Corrupt / unknown persisted string falls back safely to ThemeMode.SYSTEM
+        reloaded_settings.setValue("ui/theme_mode", "neon-invalid")
+        reloaded_settings.sync()
+        assert load_theme_mode(reloaded_settings) is ThemeMode.SYSTEM
+
+        save_theme_mode(ThemeMode.LIGHT, reloaded_settings)
+        assert load_theme_mode(reloaded_settings) is ThemeMode.LIGHT
+    finally:
+        apply_theme(qapp, ThemeMode.SYSTEM)
+        if original_style:
+            qapp.setStyle(original_style)
