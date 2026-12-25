@@ -322,6 +322,29 @@ class MergeTab(QWidget):
         self._output_dir = Path(folder)
         self._update_output_label()
 
+    def retranslate_ui(self) -> None:
+        """Refresh all visible texts for the active language without losing queued state."""
+        self._drop_area.retranslate_ui()
+        self._files_group.setTitle(strings.get("merge_files_group_title"))
+        self._move_up_button.setText(strings.get("move_up_button"))
+        self._move_down_button.setText(strings.get("move_down_button"))
+        self._remove_selected_button.setText(strings.get("remove_selected_button"))
+        self._clear_list_button.setText(strings.get("clear_list_button"))
+        self._output_group.setTitle(strings.get("output_group_title"))
+        self._change_folder_button.setText(strings.get("change_folder_button"))
+        self._merge_button.setText(strings.get("merge_button"))
+        self._cancel_button.setText(strings.get("cancel_button"))
+        self._result_group.setTitle(strings.get("result_group_title"))
+        self._warnings_title_label.setText(strings.get("warnings_title"))
+        self._show_in_folder_button.setText(strings.get("show_in_folder_button"))
+        self._error_group.setTitle(strings.get("error_details_title"))
+        self._copy_error_button.setText(strings.get("copy_error_button"))
+
+        self._refresh_file_list(select_row=self._file_list.currentRow())
+        self._update_output_label()
+        if self._last_result is not None and self._result_group.isVisible():
+            self._populate_result_panel(self._last_result)
+
     # --- List management & validation -------------------------------------------
 
     def add_pdfs(self, paths: Sequence[Path]) -> int:

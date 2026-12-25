@@ -1,24 +1,31 @@
-"""Application theme management (System / Light / Dark) and QSettings persistence."""
+"""Application theme & language management and QSettings persistence."""
 
 from enum import StrEnum
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QLocale, QSettings
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
+from pdftoolkit import strings
+
 __all__ = [
+    "LanguageMode",
     "ThemeMode",
+    "apply_language",
     "apply_theme",
     "build_dark_palette",
     "build_light_palette",
     "capture_system_palette",
+    "load_language_mode",
     "load_theme_mode",
+    "save_language_mode",
     "save_theme_mode",
 ]
 
 _SETTINGS_ORGANIZATION = "PDFToolkit"
 _SETTINGS_APPLICATION = "PDFToolkit"
 _THEME_SETTINGS_KEY = "ui/theme_mode"
+_LANGUAGE_SETTINGS_KEY = "ui/language_mode"
 
 _system_palette: QPalette | None = None
 
@@ -29,6 +36,14 @@ class ThemeMode(StrEnum):
     SYSTEM = "system"
     LIGHT = "light"
     DARK = "dark"
+
+
+class LanguageMode(StrEnum):
+    """Supported UI language selection modes."""
+
+    SYSTEM = "system"
+    EN = "en"
+    TR = "tr"
 
 
 def _resolve_settings(settings: QSettings | None) -> QSettings:
@@ -54,6 +69,34 @@ def save_theme_mode(mode: ThemeMode, settings: QSettings | None = None) -> None:
     store = _resolve_settings(settings)
     store.setValue(_THEME_SETTINGS_KEY, mode.value)
     store.sync()
+
+
+def load_language_mode(settings: QSettings | None = None) -> LanguageMode:
+    """Load persisted ``LanguageMode`` from ``settings`` (defaults to ``LanguageMode.SYSTEM``)."""
+    store = _resolve_settings(settings)
+    raw = store.value(_LANGUAGE_SETTINGS_KEY, LanguageMode.SYSTEM.value)
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        for candidate in LanguageMode:
+            if candidate.value == normalized:
+                return candidate
+    return LanguageMode.SYSTEM
+
+
+def save_language_mode(mode: LanguageMode, settings: QSettings | None = None) -> None:
+    """Persist ``mode`` into ``settings`` and flush changes."""
+    store = _resolve_settings(settings)
+    store.setValue(_LANGUAGE_SETTINGS_KEY, mode.value)
+    store.sync()
+
+
+def apply_language(mode: LanguageMode) -> str:
+    """Apply ``mode`` to ``pdftoolkit.strings`` and return the resolved language code."""
+    if mode is LanguageMode.SYSTEM:
+        strings.set_language(QLocale.system().name())
+    else:
+        strings.set_language(mode.value)
+    return strings.get_language()
 
 
 def capture_system_palette(app: QApplication) -> QPalette:

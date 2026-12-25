@@ -31,10 +31,14 @@ from pdftoolkit.core import (
 )
 from pdftoolkit.ui.main_window import MainWindow
 from pdftoolkit.ui.theme import (
+    LanguageMode,
     ThemeMode,
+    apply_language,
     apply_theme,
     capture_system_palette,
+    load_language_mode,
     load_theme_mode,
+    save_language_mode,
     save_theme_mode,
 )
 from pdftoolkit.ui.worker import (
@@ -600,6 +604,7 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     assert not window.is_tool_enabled(2)
     assert not window.is_tool_enabled(3)
     assert not window.nav_list.isEnabled()
+    assert not window.language_combo.isEnabled()
     window.set_current_tool_index(1)
     assert window.content_stack.currentWidget() is window.compress_tab
 
@@ -616,6 +621,7 @@ def test_main_window_has_compress_and_merge_tabs_and_locks_tabs_while_running(
     assert window.is_tool_enabled(2)
     assert window.is_tool_enabled(3)
     assert window.nav_list.isEnabled()
+    assert window.language_combo.isEnabled()
     window.close()
 
 
@@ -2159,3 +2165,154 @@ def test_sidebar_theme_selector_updates_palette_and_persists_in_isolated_qsettin
         apply_theme(qapp, ThemeMode.SYSTEM)
         if original_style:
             qapp.setStyle(original_style)
+
+
+def test_language_mode_persistence_and_system_fallback(qapp: QApplication, tmp_path: Path) -> None:
+    original_lang = strings.get_language()
+    ini_path = tmp_path / "language_settings.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+
+    try:
+        assert load_language_mode(settings) is LanguageMode.SYSTEM
+
+        save_language_mode(LanguageMode.EN, settings)
+        assert load_language_mode(settings) is LanguageMode.EN
+        assert apply_language(LanguageMode.EN) == "en"
+        assert strings.get_language() == "en"
+
+        save_language_mode(LanguageMode.TR, settings)
+        assert load_language_mode(settings) is LanguageMode.TR
+        assert apply_language(LanguageMode.TR) == "tr"
+        assert strings.get_language() == "tr"
+
+        # Reopening MainWindow with same INI restores persisted language mode & active language
+        strings.set_language("en")
+        reloaded = QSettings(str(ini_path), QSettings.Format.IniFormat)
+        win = MainWindow(settings=reloaded)
+        win.show()
+        assert win.language_mode() is LanguageMode.TR
+        assert strings.get_language() == "tr"
+        assert win.tool_title(0) == "Sıkıştır"
+        assert win.language_combo.itemText(0) == "Sistem"
+        assert win.language_combo.itemText(1) == "English"
+        assert win.language_combo.itemText(2) == "Türkçe"
+        win.close()
+
+        # Unknown persisted value falls back cleanly to SYSTEM
+        reloaded.setValue("ui/language_mode", "xx-invalid")
+        reloaded.sync()
+        assert load_language_mode(reloaded) is LanguageMode.SYSTEM
+
+        resolved = apply_language(LanguageMode.SYSTEM)
+        assert resolved in strings.SUPPORTED_LANGUAGES
+        assert strings.get_language() == resolved
+    finally:
+        strings.set_language(original_lang)
+
+
+def test_live_language_switch_retranslates_sidebar_and_all_tabs_without_losing_state(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    original_lang = strings.get_language()
+    ini_path = tmp_path / "live_lang.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    save_language_mode(LanguageMode.TR, settings)
+
+    try:
+        window = MainWindow(settings=settings)
+        window.show()
+        assert window.language_mode() is LanguageMode.TR
+
+        # Populate meaningful state across all 4 tabs
+        c_tab = window.compress_tab
+        c_tab.add_pdfs([fixtures_dir / "image_large_rgb.pdf", fixtures_dir / "text_3_pages.pdf"])
+        c_tab.set_target_size_mode(4.5, "MB")
+
+        m_tab = window.merge_tab
+        m_tab.add_pdfs([fixtures_dir / "text_3_pages.pdf", fixtures_dir / "image_large_rgb.pdf"])
+
+        s_tab = window.split_tab
+        s_tab.load_pdf(fixtures_dir / "text_3_pages.pdf")
+        s_tab.ranges_input.setText("1-2, 3")
+        s_tab.every_n_spinbox.setValue(2)
+
+        p_tab = window.pages_tab
+        p_tab.load_pdf(fixtures_dir / "text_3_pages.pdf", auto_start_thumbnails=False)
+        p_tab.page_grid.clearSelection()
+        p_tab.page_grid.setCurrentRow(0)
+        p_tab.page_grid.item(0).setSelected(True)
+        p_tab.rotate_right_button.click()
+        p_tab.page_grid.clearSelection()
+        p_tab.page_grid.setCurrentRow(1)
+        p_tab.page_grid.item(1).setSelected(True)
+        p_tab.delete_button.click()
+
+        expected_specs = (PageSpec(0, 90), PageSpec(2, 0))
+        assert p_tab.current_page_specs() == expected_specs
+        assert p_tab.page_grid.item(0).text() == "Sayfa 1 (90°)"
+
+        # Live switch TR -> EN via combo box
+        en_idx = window.language_combo.findData(LanguageMode.EN.value)
+        assert en_idx >= 0
+        window.language_combo.setCurrentIndex(en_idx)
+
+        assert strings.get_language() == "en"
+        assert load_language_mode(settings) is LanguageMode.EN
+        assert [window.tool_title(i) for i in range(4)] == [
+            "Compress",
+            "Merge",
+            "Split",
+            "Pages",
+        ]
+        assert window._language_label.text() == "Language"
+        assert window._theme_label.text() == "Theme"
+        assert window.language_combo.itemText(0) == "System"
+        assert window.language_combo.itemText(1) == "English"
+        assert window.language_combo.itemText(2) == "Türkçe"
+        assert window.theme_combo.itemText(0) == "System"
+        assert window.theme_combo.itemText(1) == "Light"
+        assert window.theme_combo.itemText(2) == "Dark"
+
+        assert c_tab.compress_button.text() == "Compress"
+        assert m_tab.merge_button.text() == "Merge"
+        assert s_tab.split_button.text() == "Split"
+        assert s_tab.ranges_input.placeholderText() == "e.g. 1-3, 5, 8-10"
+        assert p_tab.save_button.text() == "Save"
+        assert p_tab.page_grid.item(0).text() == "Page 1 (90°)"
+        assert "Keeping 2/3 pages" in p_tab.summary_label.text()
+
+        # Verify zero state loss across all 4 tabs
+        assert len(c_tab.queued_paths) == 2
+        assert c_tab.is_target_size_mode()
+        assert c_tab.target_size_spinbox.value() == 4.5
+        assert c_tab.target_unit_combo.currentData() == "MB"
+        assert len(m_tab.entries) == 2
+        assert s_tab.current_pdf is not None
+        assert s_tab.current_pdf.path.name == "text_3_pages.pdf"
+        assert s_tab.ranges_input.text() == "1-2, 3"
+        assert s_tab.every_n_spinbox.value() == 2
+        assert p_tab.current_page_specs() == expected_specs
+
+        # Live switch EN -> TR
+        window.set_language_mode(LanguageMode.TR)
+        assert strings.get_language() == "tr"
+        assert load_language_mode(settings) is LanguageMode.TR
+        assert [window.tool_title(i) for i in range(4)] == [
+            "Sıkıştır",
+            "Birleştir",
+            "Böl",
+            "Sayfalar",
+        ]
+        assert window._language_label.text() == "Dil"
+        assert window._theme_label.text() == "Tema"
+        assert window.theme_combo.itemText(1) == "Açık"
+        assert window.theme_combo.itemText(2) == "Koyu"
+        assert c_tab.compress_button.text() == "Sıkıştır"
+        assert m_tab.merge_button.text() == "Birleştir"
+        assert s_tab.split_button.text() == "Böl"
+        assert p_tab.save_button.text() == "Kaydet"
+        assert p_tab.page_grid.item(0).text() == "Sayfa 1 (90°)"
+        assert p_tab.current_page_specs() == expected_specs
+        window.close()
+    finally:
+        strings.set_language(original_lang)

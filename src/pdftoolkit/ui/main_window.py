@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -31,7 +31,16 @@ from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.merge_tab import MergeTab
 from pdftoolkit.ui.pages_tab import PagesTab
 from pdftoolkit.ui.split_tab import SplitTab
-from pdftoolkit.ui.theme import ThemeMode, apply_theme, load_theme_mode, save_theme_mode
+from pdftoolkit.ui.theme import (
+    LanguageMode,
+    ThemeMode,
+    apply_language,
+    apply_theme,
+    load_language_mode,
+    load_theme_mode,
+    save_language_mode,
+    save_theme_mode,
+)
 
 __all__ = ["MainWindow", "format_file_size"]
 
@@ -67,7 +76,7 @@ _WINDOW_STYLE_SHEET = """
     border: none;
     max-height: 1px;
 }
-#sidebarThemeLabel {
+#sidebarLanguageLabel, #sidebarThemeLabel {
     color: palette(window-text);
     font-weight: 600;
 }
@@ -125,12 +134,16 @@ class MainWindow(QMainWindow):
 
     def __init__(self, *, settings: QSettings | None = None) -> None:
         super().__init__()
+        self._settings = settings
+        self._close_after_stop: bool = False
+
+        initial_language_mode = load_language_mode(self._settings)
+        if self._settings is not None:
+            apply_language(initial_language_mode)
+
         self.setWindowTitle(strings.get("app_title"))
         self.resize(880, 740)
         self.setStyleSheet(_WINDOW_STYLE_SHEET)
-
-        self._settings = settings
-        self._close_after_stop: bool = False
 
         self._compress_tab = CompressTab(self)
         self._merge_tab = MergeTab(self)
@@ -176,6 +189,21 @@ class MainWindow(QMainWindow):
         divider.setFrameShape(QFrame.Shape.HLine)
         divider.setFixedHeight(1)
         sidebar_layout.addWidget(divider)
+
+        self._language_label = QLabel(strings.get("language_label"), self._sidebar)
+        self._language_label.setObjectName("sidebarLanguageLabel")
+        sidebar_layout.addWidget(self._language_label)
+
+        self._language_combo = QComboBox(self._sidebar)
+        self._language_combo.setObjectName("languageCombo")
+        self._language_combo.addItem(strings.get("language_system"), LanguageMode.SYSTEM.value)
+        self._language_combo.addItem(strings.get("language_en"), LanguageMode.EN.value)
+        self._language_combo.addItem(strings.get("language_tr"), LanguageMode.TR.value)
+        initial_lang_index = self._language_combo.findData(initial_language_mode.value)
+        if initial_lang_index >= 0:
+            self._language_combo.setCurrentIndex(initial_lang_index)
+        self._language_combo.currentIndexChanged.connect(self._on_language_combo_changed)
+        sidebar_layout.addWidget(self._language_combo)
 
         self._theme_label = QLabel(strings.get("theme_label"), self._sidebar)
         self._theme_label.setObjectName("sidebarThemeLabel")
@@ -234,6 +262,11 @@ class MainWindow(QMainWindow):
         """Sidebar ``QComboBox`` controlling System / Light / Dark theme mode."""
         return self._theme_combo
 
+    @property
+    def language_combo(self) -> QComboBox:
+        """Sidebar ``QComboBox`` controlling System / English / Türkçe language mode."""
+        return self._language_combo
+
     def current_tool_index(self) -> int:
         """Return the 0-based index of the currently active tool page."""
         return self._content_stack.currentIndex()
@@ -279,6 +312,57 @@ class MainWindow(QMainWindow):
             self._apply_and_persist_theme(mode)
         else:
             self._theme_combo.setCurrentIndex(idx)
+
+    def language_mode(self) -> LanguageMode:
+        """Return the currently selected ``LanguageMode``."""
+        data = self._language_combo.currentData()
+        if isinstance(data, LanguageMode):
+            return data
+        if isinstance(data, str):
+            try:
+                return LanguageMode(data)
+            except ValueError:
+                return LanguageMode.SYSTEM
+        return LanguageMode.SYSTEM
+
+    def set_language_mode(self, mode: LanguageMode) -> None:
+        """Select ``mode`` in the sidebar language combo box, applying and persisting it."""
+        idx = self._language_combo.findData(mode.value)
+        if idx < 0:
+            return
+        if self._language_combo.currentIndex() == idx:
+            self._apply_and_persist_language(mode)
+        else:
+            self._language_combo.setCurrentIndex(idx)
+
+    def retranslate_ui(self) -> None:
+        """Update all visible window, sidebar, and tool texts for the active language."""
+        self.setWindowTitle(strings.get("app_title"))
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.setApplicationName(strings.get("app_title"))
+
+        for idx, key in enumerate(("tab_compress", "tab_merge", "tab_split", "tab_pages")):
+            item = self._nav_list.item(idx)
+            if item is not None:
+                item.setText(strings.get(key))
+
+        self._language_label.setText(strings.get("language_label"))
+        with QSignalBlocker(self._language_combo):
+            for idx, key in enumerate(("language_system", "language_en", "language_tr")):
+                if idx < self._language_combo.count():
+                    self._language_combo.setItemText(idx, strings.get(key))
+
+        self._theme_label.setText(strings.get("theme_label"))
+        with QSignalBlocker(self._theme_combo):
+            for idx, key in enumerate(("theme_system", "theme_light", "theme_dark")):
+                if idx < self._theme_combo.count():
+                    self._theme_combo.setItemText(idx, strings.get(key))
+
+        self._compress_tab.retranslate_ui()
+        self._merge_tab.retranslate_ui()
+        self._split_tab.retranslate_ui()
+        self._pages_tab.retranslate_ui()
 
     @property
     def compress_tab(self) -> CompressTab:
@@ -329,6 +413,14 @@ class MainWindow(QMainWindow):
             apply_theme(app, mode)
         save_theme_mode(mode, self._settings)
 
+    def _on_language_combo_changed(self, _index: int) -> None:
+        self._apply_and_persist_language(self.language_mode())
+
+    def _apply_and_persist_language(self, mode: LanguageMode) -> None:
+        apply_language(mode)
+        save_language_mode(mode, self._settings)
+        self.retranslate_ui()
+
     def _on_tab_running_changed(self, _tab_running: bool) -> None:
         running = self.is_running()
         active_index = self._content_stack.currentIndex()
@@ -342,6 +434,7 @@ class MainWindow(QMainWindow):
             else:
                 item.setFlags(flags & ~(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable))
         self._nav_list.setEnabled(not running)
+        self._language_combo.setEnabled(not running)
 
         if not running and self._close_after_stop:
             self._close_after_stop = False

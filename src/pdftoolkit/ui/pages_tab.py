@@ -419,6 +419,52 @@ class PagesTab(QWidget):
         self._output_dir = Path(folder)
         self._update_output_label()
 
+    def retranslate_ui(self) -> None:
+        """Refresh all visible texts for the active language without losing edits or cache."""
+        self._drop_area.retranslate_ui()
+        self._pages_group.setTitle(strings.get("pages_group_title"))
+        self._rotate_left_button.setText(strings.get("rotate_left_button"))
+        self._rotate_right_button.setText(strings.get("rotate_right_button"))
+        self._move_earlier_button.setText(strings.get("move_earlier_button"))
+        self._move_later_button.setText(strings.get("move_later_button"))
+        self._delete_button.setText(strings.get("delete_pages_button"))
+        self._reset_button.setText(strings.get("reset_pages_button"))
+        self._output_group.setTitle(strings.get("output_group_title"))
+        self._change_folder_button.setText(strings.get("change_folder_button"))
+        self._save_button.setText(strings.get("save_pages_button"))
+        self._cancel_button.setText(strings.get("cancel_button"))
+        self._result_group.setTitle(strings.get("result_group_title"))
+        self._warnings_title_label.setText(strings.get("warnings_title"))
+        self._show_in_folder_button.setText(strings.get("show_in_folder_button"))
+        self._error_group.setTitle(strings.get("error_details_title"))
+        self._copy_error_button.setText(strings.get("copy_error_button"))
+
+        if self._current_pdf is not None and not self._drop_area.is_error_status():
+            self._show_loaded_pdf_summary()
+
+        for row in range(self._page_grid.count()):
+            item = self._page_grid.item(row)
+            if item is None:
+                continue
+            page_num = int(item.data(ROLE_SOURCE_INDEX)) + 1
+            rotation = int(item.data(ROLE_ROTATION))
+            label = (
+                strings.get("pages_card_label", page=page_num)
+                if rotation == 0
+                else strings.get("pages_card_rotated_label", page=page_num, degrees=rotation)
+            )
+            item.setText(label)
+
+        if self._preview_unavailable:
+            self._preview_status_label.setText(strings.get("pages_preview_unavailable"))
+        elif self._preview_status_label.isVisible():
+            self._update_preview_progress()
+
+        self._update_summary_label()
+        self._update_output_label()
+        if self._last_result is not None and self._result_group.isVisible():
+            self._populate_result_panel(self._last_result)
+
     # --- PDF loading & background thumbnail lifecycle ---------------------------
 
     def load_pdf(

@@ -5,12 +5,17 @@ import logging
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLocale
 from PySide6.QtWidgets import QApplication
 
 from pdftoolkit import strings
 from pdftoolkit.ui.main_window import MainWindow
-from pdftoolkit.ui.theme import apply_theme, capture_system_palette, load_theme_mode
+from pdftoolkit.ui.theme import (
+    apply_language,
+    apply_theme,
+    capture_system_palette,
+    load_language_mode,
+    load_theme_mode,
+)
 
 
 def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -29,7 +34,7 @@ def main() -> int:
     capture_system_palette(app)
     apply_theme(app, load_theme_mode())
 
-    strings.set_language(QLocale.system().name())
+    apply_language(load_language_mode())
     app.setApplicationName(strings.get("app_title"))
 
     window = MainWindow()

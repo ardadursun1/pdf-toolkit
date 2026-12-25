@@ -67,17 +67,17 @@ class DropArea(QFrame):
         self.setStyleSheet(_STYLE_SHEET)
         self.setMinimumSize(420, min_height)
 
-        hint_key = "merge_drop_hint" if multiple else "drop_hint"
-        button_key = "merge_add_button" if multiple else "browse_button"
+        self._hint_key = "merge_drop_hint" if multiple else "drop_hint"
+        self._button_key = "merge_add_button" if multiple else "browse_button"
 
-        self._hint_label = QLabel(strings.get(hint_key))
+        self._hint_label = QLabel(strings.get(self._hint_key))
         self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint_font = self._hint_label.font()
         hint_font.setPointSizeF(hint_font.pointSizeF() * 1.25)
         hint_font.setBold(True)
         self._hint_label.setFont(hint_font)
 
-        self._browse_button = QPushButton(strings.get(button_key))
+        self._browse_button = QPushButton(strings.get(self._button_key))
         self._browse_button.clicked.connect(self._open_file_dialog)
 
         self._status_label = QLabel()
@@ -130,6 +130,11 @@ class DropArea(QFrame):
         self._status_label.setVisible(bool(text))
         self._status_label.style().unpolish(self._status_label)
         self._status_label.style().polish(self._status_label)
+
+    def retranslate_ui(self) -> None:
+        """Refresh static hint and browse button labels without clearing status."""
+        self._hint_label.setText(strings.get(self._hint_key))
+        self._browse_button.setText(strings.get(self._button_key))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if not self.isEnabled():

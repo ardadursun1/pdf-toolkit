@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -539,6 +539,52 @@ class CompressTab(QWidget):
         """Set a custom output directory for single-file or batch outputs."""
         self._custom_output_dir = Path(folder)
         self._update_output_label()
+
+    def retranslate_ui(self) -> None:
+        """Refresh all visible texts for the active language without losing queued state."""
+        self._drop_area.retranslate_ui()
+        self._add_pdfs_button.setText(strings.get("compress_add_pdfs_button"))
+        self._add_folder_button.setText(strings.get("compress_add_folder_button"))
+        self._remove_selected_button.setText(strings.get("remove_selected_button"))
+        self._clear_queue_button.setText(strings.get("clear_list_button"))
+        self._preset_group.setTitle(strings.get("preset_group_title"))
+        self._radio_low.setText(strings.get("preset_low_label"))
+        self._radio_medium.setText(strings.get("preset_medium_label"))
+        self._radio_high.setText(strings.get("preset_high_label"))
+        self._radio_target_size.setText(strings.get("preset_target_size_label"))
+        with QSignalBlocker(self._target_unit_combo):
+            if self._target_unit_combo.count() >= 1:
+                self._target_unit_combo.setItemText(0, strings.get("unit_mb"))
+            if self._target_unit_combo.count() >= 2:
+                self._target_unit_combo.setItemText(1, strings.get("unit_kb"))
+        self._output_group.setTitle(strings.get("output_group_title"))
+        self._change_folder_button.setText(strings.get("change_folder_button"))
+        self._compress_button.setText(strings.get("compress_button"))
+        self._cancel_button.setText(strings.get("cancel_button"))
+        self._result_group.setTitle(strings.get("result_group_title"))
+        self._batch_files_title_label.setText(strings.get("batch_files_title"))
+        self._warnings_title_label.setText(strings.get("warnings_title"))
+        self._details_title_label.setText(strings.get("details_title"))
+        self._show_in_folder_button.setText(strings.get("show_in_folder_button"))
+        self._error_group.setTitle(strings.get("error_details_title"))
+        self._copy_error_button.setText(strings.get("copy_error_button"))
+
+        self._refresh_queue_widgets(select_row=self._queue_list.currentRow())
+        if (
+            len(self._queue) == 1
+            and self._queue[0].info is not None
+            and not self._drop_area.is_error_status()
+        ):
+            self._show_single_file_summary(self._queue[0].info)
+        self._update_output_label()
+
+        if self._result_group.isVisible():
+            if self._last_batch_result is not None:
+                self._populate_batch_result_panel(self._last_batch_result)
+            elif self._last_target_result is not None:
+                self._populate_target_result_panel(self._last_target_result)
+            elif self._last_result is not None:
+                self._populate_result_panel(self._last_result)
 
     # --- PDF loading, multi-file queue & folder import --------------------------
 

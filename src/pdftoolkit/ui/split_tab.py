@@ -353,6 +353,32 @@ class SplitTab(QWidget):
         self._output_dir = Path(folder)
         self._update_output_label()
 
+    def retranslate_ui(self) -> None:
+        """Refresh all visible texts for the active language without losing loaded state."""
+        self._drop_area.retranslate_ui()
+        self._mode_group.setTitle(strings.get("split_mode_group_title"))
+        self._radio_ranges.setText(strings.get("split_mode_ranges_label"))
+        self._ranges_input.setPlaceholderText(strings.get("split_ranges_placeholder"))
+        self._radio_every_page.setText(strings.get("split_mode_every_page_label"))
+        self._radio_every_n.setText(strings.get("split_mode_every_n_label"))
+        self._every_n_spinbox.setSuffix(strings.get("split_every_n_suffix"))
+        self._output_group.setTitle(strings.get("output_group_title"))
+        self._change_folder_button.setText(strings.get("change_folder_button"))
+        self._split_button.setText(strings.get("split_button"))
+        self._cancel_button.setText(strings.get("cancel_button"))
+        self._result_group.setTitle(strings.get("result_group_title"))
+        self._files_title_label.setText(strings.get("split_files_title"))
+        self._warnings_title_label.setText(strings.get("warnings_title"))
+        self._show_in_folder_button.setText(strings.get("show_in_folder_button"))
+        self._error_group.setTitle(strings.get("error_details_title"))
+        self._copy_error_button.setText(strings.get("copy_error_button"))
+
+        if self._current_pdf is not None and not self._drop_area.is_error_status():
+            self._show_loaded_pdf_summary()
+        self._update_output_label()
+        if self._last_result is not None and self._result_group.isVisible():
+            self._populate_result_panel(self._last_result)
+
     # --- PDF loading, mode switching & folder selection -------------------------
 
     def load_pdf(self, path: Path) -> None:
