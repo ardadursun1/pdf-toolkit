@@ -1521,3 +1521,174 @@ def test_cancellation_during_collect_images_aborts_before_processing(
     assert process_calls == 0
     assert not out.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+# --- v0.3 Phase 5: Low-color lossless /FlateDecode resampling tests ------------------
+
+
+def _make_low_color_diagram_image(size: tuple[int, int] = (1200, 900)) -> Image.Image:
+    """Create a sharp 6-color synthetic chart/diagram RGB image (<= 256 unique colors)."""
+    from PIL import ImageDraw
+
+    w, h = size
+    img = Image.new("RGB", size, (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    palette = (
+        (30, 90, 180),
+        (210, 60, 50),
+        (40, 160, 90),
+        (230, 160, 30),
+        (35, 35, 35),
+    )
+    bar_w = max(12, w // 12)
+    for idx, color in enumerate(palette):
+        x0 = (w // 12) + idx * int(bar_w * 1.8)
+        y0 = (h // 6) + (idx % 3) * (h // 8)
+        draw.rectangle([x0, y0, x0 + bar_w, int(h * 0.85)], fill=color)
+    draw.rectangle(
+        [w // 16, h // 16, w - w // 16, int(h * 0.9)],
+        outline=(35, 35, 35),
+        width=max(2, w // 200),
+    )
+    assert img.getcolors(maxcolors=256) is not None
+    return img
+
+
+def test_low_color_flate_diagram_stays_flate_and_shrinks(tmp_path: Path) -> None:
+    # 1200x900 6-color Flate diagram placed on 4x3 in (288x216 pt -> 300 DPI).
+    # At MEDIUM (150 DPI), resampled to 600x450 as lossless /FlateDecode (never /DCTDecode).
+    src = tmp_path / "diagram_flate.pdf"
+    pdf = pikepdf.new()
+    diagram = _make_low_color_diagram_image((1200, 900))
+    stream = pdf.make_stream(diagram.tobytes())
+    stream.Type, stream.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+    stream.Width, stream.Height = diagram.size
+    stream.ColorSpace, stream.BitsPerComponent = pikepdf.Name.DeviceRGB, 8
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), b"q 288 0 0 216 72 400 cm /Im0 Do Q")
+    pdf.save(src)
+
+    out = tmp_path / "diagram_flate_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert not result.already_optimized
+    assert result.output_path == out
+    assert result.compressed_size < result.original_size
+    assert result.images_processed == 1
+    assert result.images_skipped == 0
+
+    with pikepdf.open(out) as out_pdf:
+        im = out_pdf.pages[0].Resources.XObject.Im0
+        assert str(im.Filter) == "/FlateDecode"
+        assert (int(im.Width), int(im.Height)) == (600, 450)
+        # White background stays exact (255, 255, 255) with zero JPEG ringing
+        decoded = pikepdf.PdfImage(im).as_pil_image(apply_mask=False)
+        assert decoded.getpixel((5, 5)) == (255, 255, 255)
+
+
+def test_high_color_flate_photo_still_uses_dct_jpeg(tmp_path: Path) -> None:
+    # >256 unique colors in a high-DPI /FlateDecode image must continue using /DCTDecode.
+    src = tmp_path / "rich_photo_flate.pdf"
+    pdf = pikepdf.new()
+    im = _rgb_image_stream(pdf, (1200, 900), seed=31)
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=im), b"q 288 0 0 216 72 400 cm /Im0 Do Q")
+    pdf.save(src)
+
+    with pikepdf.open(src) as orig_pdf:
+        orig_pil = pikepdf.PdfImage(orig_pdf.pages[0].Resources.XObject.Im0).as_pil_image()
+        assert orig_pil.getcolors(maxcolors=256) is None
+
+    out = tmp_path / "rich_photo_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert result.output_path == out
+    assert result.images_processed == 1
+    with pikepdf.open(out) as out_pdf:
+        out_im = out_pdf.pages[0].Resources.XObject.Im0
+        assert str(out_im.Filter) == "/DCTDecode"
+        assert (int(out_im.Width), int(out_im.Height)) == (600, 450)
+
+
+def test_low_color_dct_jpeg_input_does_not_switch_to_flate(tmp_path: Path) -> None:
+    # Already-lossy /DCTDecode source with <= 256 colors must NOT enter the lossless Flate path.
+    import io
+
+    src = tmp_path / "low_color_jpeg.pdf"
+    pdf = pikepdf.new()
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 900), (40, 100, 180)).save(buf, format="JPEG", quality=95)
+    stream = pikepdf.Stream(pdf, buf.getvalue())
+    stream.Filter = pikepdf.Name.DCTDecode
+    stream.Type, stream.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+    stream.Width, stream.Height = 1200, 900
+    stream.ColorSpace, stream.BitsPerComponent = pikepdf.Name.DeviceRGB, 8
+    _single_page_pdf(pdf, pikepdf.Dictionary(Im0=stream), b"q 288 0 0 216 72 400 cm /Im0 Do Q")
+    pdf.save(src)
+
+    out = tmp_path / "low_color_jpeg_out.pdf"
+    result = compress_pdf(src, preset=CompressionPreset.MEDIUM, output=out)
+
+    assert result.output_path == out
+    with pikepdf.open(out) as out_pdf:
+        assert str(out_pdf.pages[0].Resources.XObject.Im0.Filter) == "/DCTDecode"
+
+
+def test_already_small_low_color_flate_is_not_bloated_or_forced_to_jpeg(tmp_path: Path) -> None:
+    import zlib
+
+    # 1) Low-DPI optimal Flate diagram (150x100 on 150x100 pt -> 72 DPI <= 150 DPI)
+    #    must not be upscaled or bloated.
+    src_low_dpi = tmp_path / "small_low_dpi_diagram.pdf"
+    pdf1 = pikepdf.new()
+    small_diag = _make_low_color_diagram_image((150, 100))
+    s1 = pikepdf.Stream(pdf1, zlib.compress(small_diag.tobytes(), level=9))
+    s1.Filter = pikepdf.Name.FlateDecode
+    s1.Type, s1.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+    s1.Width, s1.Height = small_diag.size
+    s1.ColorSpace, s1.BitsPerComponent = pikepdf.Name.DeviceRGB, 8
+    _single_page_pdf(pdf1, pikepdf.Dictionary(Im0=s1), b"q 150 0 0 100 72 400 cm /Im0 Do Q")
+    pdf1.save(
+        src_low_dpi, compress_streams=True, object_stream_mode=pikepdf.ObjectStreamMode.generate
+    )
+
+    res_low = compress_pdf(src_low_dpi, preset=CompressionPreset.MEDIUM, output=tmp_path / "o1.pdf")
+    assert res_low.already_optimized
+    assert res_low.output_path is None
+    assert res_low.unchanged_reasons == {"dpi_below_target": 1}
+
+    # 2) High-DPI 2-color 5x5 aperiodic block pattern whose crisp Flate stream grows
+    #    under 1.5x non-integer resampling (600->400 gives 3.33 px/block, breaking 5-row
+    #    repeats and introducing anti-aliased transition pixels) -> kept untouched as
+    #    /FlateDecode ("not_smaller"), never forced to lossy JPEG.
+    from PIL import ImageDraw
+
+    src_compact = tmp_path / "compact_grid.pdf"
+    pdf2 = pikepdf.new()
+    grid_img = Image.new("RGB", (600, 600), (255, 255, 255))
+    draw_grid = ImageDraw.Draw(grid_img)
+    for by in range(120):
+        for bx in range(120):
+            if ((bx * 73) ^ (by * 37)) % 3 == 0:
+                draw_grid.rectangle([bx * 5, by * 5, bx * 5 + 4, by * 5 + 4], fill=(20, 60, 140))
+    s2 = pikepdf.Stream(pdf2, zlib.compress(grid_img.tobytes(), level=9))
+    s2.Filter = pikepdf.Name.FlateDecode
+    s2.Type, s2.Subtype = pikepdf.Name.XObject, pikepdf.Name.Image
+    s2.Width, s2.Height = 600, 600
+    s2.ColorSpace, s2.BitsPerComponent = pikepdf.Name.DeviceRGB, 8
+    big_photo = _rgb_image_stream(pdf2, (1200, 1200), seed=41)
+    _single_page_pdf(
+        pdf2,
+        pikepdf.Dictionary(ImGrid=s2, ImPhoto=big_photo),
+        b"q 144 0 0 144 50 50 cm /ImGrid Do Q q 144 0 0 144 250 50 cm /ImPhoto Do Q",
+    )
+    pdf2.save(src_compact)
+
+    out_compact = tmp_path / "o2.pdf"
+    res_compact = compress_pdf(src_compact, preset=CompressionPreset.LOW, output=out_compact)
+    assert res_compact.output_path == out_compact
+    assert res_compact.images_processed == 1
+    assert res_compact.images_unchanged == 1
+    assert res_compact.unchanged_reasons == {"not_smaller": 1}
+    with pikepdf.open(out_compact) as out_pdf:
+        im_grid = out_pdf.pages[0].Resources.XObject.ImGrid
+        assert str(im_grid.Filter) == "/FlateDecode"
+        assert (int(im_grid.Width), int(im_grid.Height)) == (600, 600)

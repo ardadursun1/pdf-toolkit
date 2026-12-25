@@ -14,8 +14,11 @@ images also used by annotations, patterns, Type 3 glyphs or soft-mask groups
 
 Supports ``DeviceRGB``, ``DeviceGray``, and ``ICCBased`` (``N=1`` or ``N=3``,
 preserving the original ``/ColorSpace`` entry), as well as soft-masked
-(``/SMask``) images using premultiplied-alpha LANCZOS resampling to prevent
-dark/bright halos along transparency edges.
+(``/SMask``) images using premultiplied-alpha resampling to prevent
+dark/bright halos along transparency edges. Low-color (``<= 256`` unique colors)
+lossless raster streams (such as diagrams, charts, and UI screenshots) are
+resampled losslessly into ``/FlateDecode`` rather than lossy JPEG to avoid
+ringing artifacts and size inflation.
 
 Unused resources are deliberately NOT pruned: images are rewritten in place, and
 pruning can delete XObjects that Type 3 glyphs inherit from page resources.
@@ -69,6 +72,18 @@ SCALE_PASSTHROUGH_THRESHOLD = 0.9
 # Direct PDF color space names -> Pillow mode. ICCBased (N=1,3) is also supported.
 SUPPORTED_COLOR_SPACES: dict[str, str] = {"/DeviceRGB": "RGB", "/DeviceGray": "L"}
 UNSUPPORTED_FILTERS = frozenset({"/JBIG2Decode", "/CCITTFaxDecode", "/JPXDecode"})
+LOSSLESS_IMAGE_FILTERS = frozenset(
+    {
+        "/FlateDecode",
+        "/LZWDecode",
+        "/RunLengthDecode",
+        "/ASCIIHexDecode",
+        "/ASCII85Decode",
+    }
+)
+LOW_COLOR_MAX_UNIQUE = 256
+FLATE_COMPRESS_LEVEL = 9
+MIN_FLATE_DOWNSAMPLE_SAVINGS_BYTES = 256
 # Pillow's default decompression-bomb threshold; guards memory against hostile PDFs.
 MAX_IMAGE_PIXELS = 89_478_485
 # Allowed decoded size of a Flate image stream relative to its declared pixel data
@@ -946,6 +961,30 @@ def _filter_names(stream: pikepdf.Stream) -> list[str]:
     return [str(filters)]
 
 
+def _is_lossless_stream(stream: pikepdf.Stream) -> bool:
+    """Return ``True`` if ``stream`` is unfiltered or uses only lossless filters."""
+    filters = _filter_names(stream)
+    return not filters or all(name in LOSSLESS_IMAGE_FILTERS for name in filters)
+
+
+def _is_low_color_image(image: Image.Image) -> bool:
+    """Return ``True`` if ``image`` has at most ``LOW_COLOR_MAX_UNIQUE`` distinct colors."""
+    return image.getcolors(maxcolors=LOW_COLOR_MAX_UNIQUE) is not None
+
+
+def _lossless_downsample_saves_enough(
+    stream: pikepdf.Stream,
+    orig_bytes: int,
+    new_bytes: int,
+) -> bool:
+    """Guard against churning already-tiny Flate streams or growing low-color streams."""
+    if new_bytes >= orig_bytes:
+        return False
+    if "/FlateDecode" in _filter_names(stream):
+        return (orig_bytes - new_bytes) >= MIN_FLATE_DOWNSAMPLE_SAVINGS_BYTES
+    return True
+
+
 # --- per-image processing -----------------------------------------------------------
 
 
@@ -965,19 +1004,35 @@ def _process_image(target: _ImageTarget, preset: _QualitySettings) -> tuple[_Out
         logger.debug("Skipping image %s: placement_unknown", stream.objgen)
         return _Outcome.SKIPPED, "placement_unknown"
 
-    scale = preset.target_dpi / ref_dpi
-    if scale > SCALE_PASSTHROUGH_THRESHOLD:
-        return _Outcome.UNCHANGED, "dpi_below_target"  # never upscale or marginally resize
-
     width, height = int(stream.Width), int(stream.Height)
-    new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
     mode, _ = _resolve_color_mode(stream.get("/ColorSpace"))
     assert mode is not None
+    lossless_source = _is_lossless_stream(stream)
+
+    scale = preset.target_dpi / ref_dpi
+    if scale > SCALE_PASSTHROUGH_THRESHOLD:
+        if not lossless_source:
+            return _Outcome.UNCHANGED, "dpi_below_target"
+        if "/SMask" in stream:
+            smask = stream["/SMask"]
+            assert isinstance(smask, pikepdf.Stream)
+            return _recompress_low_dpi_smask_if_smaller(stream, smask, mode, (width, height))
+        return _recompress_low_dpi_flate_if_smaller(stream, mode, (width, height))
+
+    new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
 
     if "/SMask" in stream:
         smask = stream["/SMask"]
         assert isinstance(smask, pikepdf.Stream)
-        return _process_smask_image(stream, smask, mode, (width, height), new_size, preset)
+        return _process_smask_image(
+            stream,
+            smask,
+            mode,
+            (width, height),
+            new_size,
+            preset,
+            lossless_source=lossless_source,
+        )
 
     if _flate_payload_too_large(stream, width * height * MODE_COMPONENTS[mode]):
         logger.debug("Skipping image %s: Flate payload too large", stream.objgen)
@@ -990,15 +1045,102 @@ def _process_image(target: _ImageTarget, preset: _QualitySettings) -> tuple[_Out
             return _Outcome.SKIPPED, "invalid_dimensions"
         if image.mode != mode:
             image = image.convert(mode)
-        encoded = _encode_jpeg(image.resize(new_size, Image.Resampling.LANCZOS), preset)
+        use_lossless_flate = lossless_source and _is_low_color_image(image)
+        if use_lossless_flate:
+            encoded = _encode_flate(image.resize(new_size, Image.Resampling.BOX))
+        else:
+            encoded = _encode_jpeg(image.resize(new_size, Image.Resampling.LANCZOS), preset)
+    except _DECODE_ERRORS as exc:
+        logger.debug("Skipping image %s: cannot decode (%s)", stream.objgen, exc)
+        return _Outcome.SKIPPED, "decode_error"
+
+    orig_len = len(stream.read_raw_bytes())
+    if use_lossless_flate:
+        if not _lossless_downsample_saves_enough(stream, orig_len, len(encoded)):
+            return _Outcome.UNCHANGED, "not_smaller"
+        _replace_flate_image_data(stream, encoded, new_size)
+        return _Outcome.PROCESSED, None
+
+    if len(encoded) >= orig_len:
+        return _Outcome.UNCHANGED, "not_smaller"  # per-image rule: keep original if not smaller
+
+    _replace_image_data(stream, encoded, new_size)
+    return _Outcome.PROCESSED, None
+
+
+def _recompress_low_dpi_flate_if_smaller(
+    stream: pikepdf.Stream,
+    mode: str,
+    orig_size: tuple[int, int],
+) -> tuple[_Outcome, str | None]:
+    """Losslessly recompress an at/below-target-DPI low-color stream without resizing."""
+    width, height = orig_size
+    if _flate_payload_too_large(stream, width * height * MODE_COMPONENTS[mode]):
+        logger.debug("Skipping image %s: Flate payload too large", stream.objgen)
+        return _Outcome.SKIPPED, "decode_error"
+
+    try:
+        image = pikepdf.PdfImage(stream).as_pil_image(apply_mask=False)
+        if _actual_dimensions_invalid(image, orig_size):
+            logger.debug("Skipping image %s: decoded size %s", stream.objgen, image.size)
+            return _Outcome.SKIPPED, "invalid_dimensions"
+        if image.mode != mode:
+            image = image.convert(mode)
+        if not _is_low_color_image(image):
+            return _Outcome.UNCHANGED, "dpi_below_target"
+        encoded = _encode_flate(image)
     except _DECODE_ERRORS as exc:
         logger.debug("Skipping image %s: cannot decode (%s)", stream.objgen, exc)
         return _Outcome.SKIPPED, "decode_error"
 
     if len(encoded) >= len(stream.read_raw_bytes()):
-        return _Outcome.UNCHANGED, "not_smaller"  # per-image rule: keep original if not smaller
+        return _Outcome.UNCHANGED, "dpi_below_target"
 
-    _replace_image_data(stream, encoded, new_size)
+    _replace_flate_image_data(stream, encoded, orig_size)
+    return _Outcome.PROCESSED, None
+
+
+def _recompress_low_dpi_smask_if_smaller(
+    stream: pikepdf.Stream,
+    smask: pikepdf.Stream,
+    mode: str,
+    orig_size: tuple[int, int],
+) -> tuple[_Outcome, str | None]:
+    """Losslessly recompress an at/below-target-DPI low-color SMask image without resizing."""
+    mask_size = (int(smask.Width), int(smask.Height))
+    if _flate_payload_too_large(
+        stream, orig_size[0] * orig_size[1] * MODE_COMPONENTS[mode]
+    ) or _flate_payload_too_large(smask, mask_size[0] * mask_size[1]):
+        logger.debug("Skipping SMask image %s: Flate payload too large", stream.objgen)
+        return _Outcome.SKIPPED, "decode_error"
+
+    try:
+        main_img = pikepdf.PdfImage(stream).as_pil_image(apply_mask=False)
+        if _actual_dimensions_invalid(main_img, orig_size):
+            logger.debug("Skipping SMask image %s: decoded size %s", stream.objgen, main_img.size)
+            return _Outcome.SKIPPED, "invalid_dimensions"
+        mask_img = pikepdf.PdfImage(smask).as_pil_image(apply_mask=False)
+        if _actual_dimensions_invalid(mask_img, mask_size):
+            logger.debug("Skipping SMask image %s: mask size %s", stream.objgen, mask_img.size)
+            return _Outcome.SKIPPED, "invalid_dimensions"
+        if main_img.mode != mode:
+            main_img = main_img.convert(mode)
+        if mask_img.mode != "L":
+            mask_img = mask_img.convert("L")
+        if not _is_low_color_image(main_img):
+            return _Outcome.UNCHANGED, "dpi_below_target"
+        encoded_main = _encode_flate(main_img)
+        encoded_mask = _encode_flate(mask_img)
+    except _DECODE_ERRORS as exc:
+        logger.debug("Skipping SMask image %s: cannot decode (%s)", stream.objgen, exc)
+        return _Outcome.SKIPPED, "decode_error"
+
+    orig_total = len(stream.read_raw_bytes()) + len(smask.read_raw_bytes())
+    if len(encoded_main) + len(encoded_mask) >= orig_total:
+        return _Outcome.UNCHANGED, "dpi_below_target"
+
+    _replace_flate_image_data(stream, encoded_main, orig_size)
+    _replace_smask_data(smask, encoded_mask, mask_size)
     return _Outcome.PROCESSED, None
 
 
@@ -1009,6 +1151,8 @@ def _process_smask_image(
     orig_size: tuple[int, int],
     new_size: tuple[int, int],
     preset: _QualitySettings,
+    *,
+    lossless_source: bool = False,
 ) -> tuple[_Outcome, str | None]:
     """Downsample a base image and its soft mask together in premultiplied alpha space."""
     mask_size = (int(smask.Width), int(smask.Height))
@@ -1034,15 +1178,28 @@ def _process_smask_image(
         if mask_img.size != orig_size:
             mask_img = mask_img.resize(orig_size, Image.Resampling.BILINEAR)
 
-        color_out, alpha_out = _resize_premultiplied(main_img, mask_img, mode, new_size)
-        encoded_main = _encode_jpeg(color_out, preset)
-        encoded_mask = zlib.compress(alpha_out.tobytes(), level=9)
+        use_lossless_flate = lossless_source and _is_low_color_image(main_img)
+        resample = Image.Resampling.BOX if use_lossless_flate else Image.Resampling.LANCZOS
+        color_out, alpha_out = _resize_premultiplied(
+            main_img, mask_img, mode, new_size, resample=resample
+        )
+        encoded_main = (
+            _encode_flate(color_out) if use_lossless_flate else _encode_jpeg(color_out, preset)
+        )
+        encoded_mask = _encode_flate(alpha_out)
     except _DECODE_ERRORS as exc:
         logger.debug("Skipping SMask image %s: cannot decode (%s)", stream.objgen, exc)
         return _Outcome.SKIPPED, "decode_error"
 
     orig_total = len(stream.read_raw_bytes()) + len(smask.read_raw_bytes())
     new_total = len(encoded_main) + len(encoded_mask)
+    if use_lossless_flate:
+        if not _lossless_downsample_saves_enough(stream, orig_total, new_total):
+            return _Outcome.UNCHANGED, "not_smaller"
+        _replace_flate_image_data(stream, encoded_main, new_size)
+        _replace_smask_data(smask, encoded_mask, new_size)
+        return _Outcome.PROCESSED, None
+
     if new_total >= orig_total:
         return _Outcome.UNCHANGED, "not_smaller"
 
@@ -1097,21 +1254,25 @@ def _resize_premultiplied(
     mask_img: Image.Image,
     mode: str,
     new_size: tuple[int, int],
+    *,
+    resample: Image.Resampling = Image.Resampling.LANCZOS,
 ) -> tuple[Image.Image, Image.Image]:
     """Resize color + alpha in premultiplied space (``RGBa`` / ``La``) to prevent edge halos."""
     if mode == "RGB":
         r, g, b = main_img.split()
         combined = Image.merge("RGBA", (r, g, b, mask_img))
-        resized = (
-            combined.convert("RGBa").resize(new_size, Image.Resampling.LANCZOS).convert("RGBA")
-        )
+        resized = combined.convert("RGBa").resize(new_size, resample).convert("RGBA")
         r2, g2, b2, alpha_out = resized.split()
         return Image.merge("RGB", (r2, g2, b2)), alpha_out
 
     combined_la = Image.merge("LA", (main_img, mask_img))
-    resized_la = combined_la.convert("La").resize(new_size, Image.Resampling.LANCZOS).convert("LA")
+    resized_la = combined_la.convert("La").resize(new_size, resample).convert("LA")
     color_out, alpha_out = resized_la.split()
     return color_out, alpha_out
+
+
+def _encode_flate(image: Image.Image) -> bytes:
+    return zlib.compress(image.tobytes(), level=FLATE_COMPRESS_LEVEL)
 
 
 def _encode_jpeg(image: Image.Image, preset: _QualitySettings) -> bytes:
@@ -1131,6 +1292,19 @@ def _encode_jpeg(image: Image.Image, preset: _QualitySettings) -> bytes:
 def _replace_image_data(stream: pikepdf.Stream, jpeg_data: bytes, size: tuple[int, int]) -> None:
     """Replace the stream data in place, keeping its existing ``/ColorSpace`` untouched."""
     stream.write(jpeg_data, filter=pikepdf.Name.DCTDecode)
+    if "/DecodeParms" in stream:
+        del stream["/DecodeParms"]
+    stream.Width, stream.Height = size
+    stream.BitsPerComponent = SUPPORTED_BITS_PER_COMPONENT
+
+
+def _replace_flate_image_data(
+    stream: pikepdf.Stream,
+    flate_data: bytes,
+    size: tuple[int, int],
+) -> None:
+    """Replace the stream data in place with lossless FlateDecode data, keeping ``/ColorSpace``."""
+    stream.write(flate_data, filter=pikepdf.Name.FlateDecode)
     if "/DecodeParms" in stream:
         del stream["/DecodeParms"]
     stream.Width, stream.Height = size
