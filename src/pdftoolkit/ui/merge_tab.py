@@ -4,7 +4,7 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -35,6 +35,7 @@ from pdftoolkit.ui._shared import (
     format_toolkit_error,
 )
 from pdftoolkit.ui.drop_area import DropArea
+from pdftoolkit.ui.theme import load_last_output_dir, save_last_output_dir
 from pdftoolkit.ui.worker import MergeWorker
 
 logger = logging.getLogger(__name__)
@@ -45,9 +46,10 @@ class MergeTab(QWidget):
 
     running_changed = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
 
+        self._settings = settings
         self._entries: list[PdfInfo] = []
         self._output_dir: Path | None = None
         self._last_result: MergeResult | None = None
@@ -55,7 +57,7 @@ class MergeTab(QWidget):
         self._worker: MergeWorker | None = None
         self._running: bool = False
 
-        self._drop_area = DropArea(multiple=True, min_height=115)
+        self._drop_area = DropArea(multiple=True, min_height=115, settings=self._settings)
         self._drop_area.files_selected.connect(self.add_pdfs)
         self._drop_area.invalid_file.connect(self._on_invalid_file)
 
@@ -511,16 +513,27 @@ class MergeTab(QWidget):
         else:
             self._output_path_label.setText(strings.get("output_path_label", path=str(desired)))
 
+    def open_file_dialog(self) -> None:
+        """Open the PDF chooser dialog for this tab unless a worker is running."""
+        if self.is_running():
+            return
+        self._drop_area.open_file_dialog()
+
     def _choose_output_folder(self) -> None:
         if not self._entries or self.is_running():
             return
-        start_dir = str(self._output_dir or self._entries[0].path.parent)
+        start_dir = (
+            str(self._output_dir)
+            if self._output_dir is not None
+            else (load_last_output_dir(self._settings) or str(self._entries[0].path.parent))
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_output_directory(Path(chosen))
 
     # --- Merge execution & worker lifecycle -------------------------------------

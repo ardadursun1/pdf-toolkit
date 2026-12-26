@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -38,6 +38,7 @@ from pdftoolkit.ui._shared import (
     format_toolkit_error,
 )
 from pdftoolkit.ui.drop_area import DropArea
+from pdftoolkit.ui.theme import load_last_output_dir, save_last_output_dir
 from pdftoolkit.ui.worker import SplitWorker
 
 logger = logging.getLogger(__name__)
@@ -48,9 +49,10 @@ class SplitTab(QWidget):
 
     running_changed = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
 
+        self._settings = settings
         self._current_pdf: PdfInfo | None = None
         self._output_dir: Path | None = None
         self._last_result: SplitResult | None = None
@@ -58,7 +60,7 @@ class SplitTab(QWidget):
         self._worker: SplitWorker | None = None
         self._running: bool = False
 
-        self._drop_area = DropArea(multiple=False, min_height=120)
+        self._drop_area = DropArea(multiple=False, min_height=120, settings=self._settings)
         self._drop_area.file_selected.connect(self.load_pdf)
         self._drop_area.invalid_file.connect(self._on_invalid_file)
         self._drop_area.multiple_files_dropped.connect(self._on_multiple_files_dropped)
@@ -513,16 +515,25 @@ class SplitTab(QWidget):
             preview_line = strings.get("split_output_preview", count=count, example=example)
             self._output_path_label.setText(f"{folder_line}\n{preview_line}")
 
+    def open_file_dialog(self) -> None:
+        """Open the PDF chooser dialog for this tab unless a worker is running."""
+        if self.is_running():
+            return
+        self._drop_area.open_file_dialog()
+
     def _choose_output_folder(self) -> None:
         if self._current_pdf is None or self.is_running():
             return
-        start_dir = str(self._output_dir or self._current_pdf.path.parent)
+        start_dir = load_last_output_dir(self._settings) or str(
+            self._output_dir or self._current_pdf.path.parent
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_output_directory(Path(chosen))
 
     # --- Split execution & worker lifecycle -------------------------------------

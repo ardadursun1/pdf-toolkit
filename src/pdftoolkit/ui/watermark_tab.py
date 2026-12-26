@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -48,6 +48,12 @@ from pdftoolkit.ui._shared import (
     format_toolkit_error,
 )
 from pdftoolkit.ui.drop_area import DropArea
+from pdftoolkit.ui.theme import (
+    load_last_input_dir,
+    load_last_output_dir,
+    save_last_input_dir,
+    save_last_output_dir,
+)
 from pdftoolkit.ui.worker import ImageWatermarkWorker, PageNumberWorker, TextWatermarkWorker
 
 logger = logging.getLogger(__name__)
@@ -96,9 +102,10 @@ class WatermarkTab(QWidget):
 
     running_changed = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
 
+        self._settings = settings
         self._source_path: Path | None = None
         self._current_pdf: PdfInfo | None = None
         self._watermark_image_path: Path | None = None
@@ -114,7 +121,9 @@ class WatermarkTab(QWidget):
         self._worker: _ActiveWatermarkWorker | None = None
         self._running: bool = False
 
-        self._drop_area = DropArea(multiple=False, min_height=82, compact=True)
+        self._drop_area = DropArea(
+            multiple=False, min_height=82, compact=True, settings=self._settings
+        )
         self._drop_area.file_selected.connect(self.load_pdf)
         self._drop_area.invalid_file.connect(self._on_invalid_file)
         self._drop_area.multiple_files_dropped.connect(self._on_multiple_files_dropped)
@@ -780,13 +789,23 @@ class WatermarkTab(QWidget):
             self._show_loaded_file_summary()
         return True
 
+    def open_file_dialog(self) -> None:
+        """Open the PDF chooser dialog for this tab unless a worker is running."""
+        if self.is_running():
+            return
+        self._drop_area.open_file_dialog()
+
     def _choose_watermark_image(self) -> None:
         if self.is_running():
             return
-        start_dir = str(
-            self._watermark_image_path.parent
+        last_input = load_last_input_dir(self._settings)
+        start_dir = (
+            str(self._watermark_image_path.parent)
             if self._watermark_image_path is not None
-            else (self._source_path.parent if self._source_path is not None else Path.home())
+            else (
+                last_input
+                or (str(self._source_path.parent) if self._source_path is not None else "")
+            )
         )
         chosen, _ = QFileDialog.getOpenFileName(
             self,
@@ -795,6 +814,7 @@ class WatermarkTab(QWidget):
             strings.get("watermark_image_dialog_filter"),
         )
         if chosen:
+            save_last_input_dir(Path(chosen).parent, self._settings)
             self.set_watermark_image(Path(chosen))
 
     def _show_loaded_file_summary(self) -> None:
@@ -857,13 +877,16 @@ class WatermarkTab(QWidget):
     def _choose_output_folder(self) -> None:
         if self._source_path is None or self.is_running():
             return
-        start_dir = str(self._output_dir or self._source_path.parent)
+        start_dir = load_last_output_dir(self._settings) or str(
+            self._output_dir or self._source_path.parent
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_output_directory(Path(chosen))
 
     # --- Combo data helpers -----------------------------------------------------

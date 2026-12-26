@@ -2,11 +2,12 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QPushButton, QVBoxLayout
 
 from pdftoolkit import strings
+from pdftoolkit.ui.theme import load_last_input_dir, save_last_input_dir
 
 PDF_SUFFIX = ".pdf"
 
@@ -60,9 +61,11 @@ class DropArea(QFrame):
         file_filter_key: str = "file_dialog_filter",
         hint_key: str | None = None,
         button_key: str | None = None,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self._multiple = multiple
+        self._settings = settings
         self._allowed_extensions: frozenset[str] = (
             frozenset(ext.lower() for ext in allowed_extensions)
             if allowed_extensions is not None
@@ -190,25 +193,34 @@ class DropArea(QFrame):
         else:
             self.invalid_file.emit()
 
+    def open_file_dialog(self) -> None:
+        """Open the file chooser dialog if this drop area is enabled."""
+        if not self.isEnabled():
+            return
+        self._open_file_dialog()
+
     def _open_file_dialog(self) -> None:
+        start_dir = load_last_input_dir(self._settings)
         if self._multiple:
             file_names, _ = QFileDialog.getOpenFileNames(
                 self,
                 strings.get(self._dialog_title_key),
-                "",
+                start_dir,
                 strings.get(self._file_filter_key),
             )
             if file_names:
+                save_last_input_dir(Path(file_names[0]).parent, self._settings)
                 self.files_selected.emit([Path(name) for name in file_names])
             return
 
         file_name, _ = QFileDialog.getOpenFileName(
             self,
             strings.get(self._dialog_title_key),
-            "",
+            start_dir,
             strings.get(self._file_filter_key),
         )
         if file_name:
+            save_last_input_dir(Path(file_name).parent, self._settings)
             self.file_selected.emit(Path(file_name))
 
     def _set_drag_active(self, active: bool) -> None:

@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -46,6 +46,7 @@ from pdftoolkit.ui._shared import (
     format_toolkit_error,
 )
 from pdftoolkit.ui.drop_area import DropArea
+from pdftoolkit.ui.theme import load_last_output_dir, save_last_output_dir
 from pdftoolkit.ui.worker import CleanMetadataWorker, DecryptPdfWorker, EncryptPdfWorker
 
 logger = logging.getLogger(__name__)
@@ -62,9 +63,10 @@ class SecurityTab(QWidget):
 
     running_changed = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
 
+        self._settings = settings
         self._source_path: Path | None = None
         self._source_size: int = 0
         self._current_pdf: PdfInfo | None = None
@@ -81,7 +83,9 @@ class SecurityTab(QWidget):
         self._worker: _ActiveSecurityWorker | None = None
         self._running: bool = False
 
-        self._drop_area = DropArea(multiple=False, min_height=88, compact=True)
+        self._drop_area = DropArea(
+            multiple=False, min_height=88, compact=True, settings=self._settings
+        )
         self._drop_area.file_selected.connect(self.load_pdf)
         self._drop_area.invalid_file.connect(self._on_invalid_file)
         self._drop_area.multiple_files_dropped.connect(self._on_multiple_files_dropped)
@@ -753,16 +757,25 @@ class SecurityTab(QWidget):
         else:
             self._output_path_label.setText(strings.get("output_path_label", path=str(desired)))
 
+    def open_file_dialog(self) -> None:
+        """Open the PDF chooser dialog for this tab unless a worker is running."""
+        if self.is_running():
+            return
+        self._drop_area.open_file_dialog()
+
     def _choose_output_folder(self) -> None:
         if self._source_path is None or self.is_running():
             return
-        start_dir = str(self._output_dir or self._source_path.parent)
+        start_dir = load_last_output_dir(self._settings) or str(
+            self._output_dir or self._source_path.parent
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_output_directory(Path(chosen))
 
     # --- Worker execution -------------------------------------------------------

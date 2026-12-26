@@ -1,6 +1,7 @@
 """Application theme & language management and QSettings persistence."""
 
 from enum import StrEnum
+from pathlib import Path
 
 from PySide6.QtCore import QLocale, QSettings
 from PySide6.QtGui import QColor, QPalette
@@ -15,10 +16,15 @@ __all__ = [
     "apply_theme",
     "build_dark_palette",
     "build_light_palette",
+    "build_system_palette",
     "capture_system_palette",
     "load_language_mode",
+    "load_last_input_dir",
+    "load_last_output_dir",
     "load_theme_mode",
     "save_language_mode",
+    "save_last_input_dir",
+    "save_last_output_dir",
     "save_theme_mode",
 ]
 
@@ -26,6 +32,8 @@ _SETTINGS_ORGANIZATION = "PDFToolkit"
 _SETTINGS_APPLICATION = "PDFToolkit"
 _THEME_SETTINGS_KEY = "ui/theme_mode"
 _LANGUAGE_SETTINGS_KEY = "ui/language_mode"
+_LAST_INPUT_DIR_KEY = "paths/last_input_dir"
+_LAST_OUTPUT_DIR_KEY = "paths/last_output_dir"
 
 _system_palette: QPalette | None = None
 
@@ -88,6 +96,58 @@ def save_language_mode(mode: LanguageMode, settings: QSettings | None = None) ->
     store = _resolve_settings(settings)
     store.setValue(_LANGUAGE_SETTINGS_KEY, mode.value)
     store.sync()
+
+
+def _load_existing_dir(key: str, settings: QSettings | None = None) -> str:
+    store = _resolve_settings(settings)
+    raw = store.value(key, "")
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value:
+        return ""
+    try:
+        candidate = Path(value)
+        if candidate.is_dir():
+            return str(candidate)
+    except OSError:
+        return ""
+    return ""
+
+
+def _save_dir(key: str, path: Path | str, settings: QSettings | None = None) -> None:
+    if not path:
+        return
+    try:
+        candidate = Path(path)
+        target = candidate if candidate.is_dir() else candidate.parent
+        if not target.is_dir():
+            return
+    except OSError:
+        return
+    store = _resolve_settings(settings)
+    store.setValue(key, str(target))
+    store.sync()
+
+
+def load_last_input_dir(settings: QSettings | None = None) -> str:
+    """Return the persisted last input directory if it still exists, else ``""``."""
+    return _load_existing_dir(_LAST_INPUT_DIR_KEY, settings)
+
+
+def save_last_input_dir(path: Path | str, settings: QSettings | None = None) -> None:
+    """Persist the directory containing ``path`` (or ``path`` itself if a folder)."""
+    _save_dir(_LAST_INPUT_DIR_KEY, path, settings)
+
+
+def load_last_output_dir(settings: QSettings | None = None) -> str:
+    """Return the persisted last output directory if it still exists, else ``""``."""
+    return _load_existing_dir(_LAST_OUTPUT_DIR_KEY, settings)
+
+
+def save_last_output_dir(path: Path | str, settings: QSettings | None = None) -> None:
+    """Persist the chosen output folder (or parent directory of ``path``)."""
+    _save_dir(_LAST_OUTPUT_DIR_KEY, path, settings)
 
 
 def apply_language(mode: LanguageMode) -> str:
@@ -219,6 +279,27 @@ def _refresh_widget_stylesheets(app: QApplication) -> None:
         top_widget.update()
 
 
+def build_system_palette(system_palette: QPalette | None = None) -> QPalette:
+    """Construct a neutral-surface palette matching OS light/dark polarity.
+
+    Preserves only ``Highlight`` and ``HighlightedText`` from ``system_palette``
+    so Windows accent colors tint active selections without bleeding into
+    ``#sidebar`` or unselected radio buttons.
+    """
+    src = system_palette if system_palette is not None else _system_palette
+    is_dark = src is not None and src.color(QPalette.ColorRole.Window).lightness() < 128
+    palette = build_dark_palette() if is_dark else build_light_palette()
+
+    if src is not None:
+        highlight = src.color(QPalette.ColorRole.Highlight)
+        highlighted_text = src.color(QPalette.ColorRole.HighlightedText)
+        if highlight.isValid() and highlighted_text.isValid():
+            for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+                palette.setColor(group, QPalette.ColorRole.Highlight, highlight)
+                palette.setColor(group, QPalette.ColorRole.HighlightedText, highlighted_text)
+    return palette
+
+
 def apply_theme(app: QApplication, mode: ThemeMode) -> QPalette:
     """Apply ``mode`` palette under the ``Fusion`` style and refresh live widget styles."""
     if _system_palette is None:
@@ -232,8 +313,7 @@ def apply_theme(app: QApplication, mode: ThemeMode) -> QPalette:
     elif mode is ThemeMode.DARK:
         palette = build_dark_palette()
     else:
-        assert _system_palette is not None
-        palette = QPalette(_system_palette)
+        palette = build_system_palette(_system_palette)
 
     app.setPalette(palette)
     _refresh_widget_stylesheets(app)

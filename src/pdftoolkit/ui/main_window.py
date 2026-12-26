@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -148,13 +148,13 @@ class MainWindow(QMainWindow):
         self.resize(880, 740)
         self.setStyleSheet(_WINDOW_STYLE_SHEET)
 
-        self._compress_tab = CompressTab(self)
-        self._merge_tab = MergeTab(self)
-        self._split_tab = SplitTab(self)
-        self._pages_tab = PagesTab(self)
-        self._convert_tab = ConvertTab(self)
-        self._security_tab = SecurityTab(self)
-        self._watermark_tab = WatermarkTab(self)
+        self._compress_tab = CompressTab(self, settings=self._settings)
+        self._merge_tab = MergeTab(self, settings=self._settings)
+        self._split_tab = SplitTab(self, settings=self._settings)
+        self._pages_tab = PagesTab(self, settings=self._settings)
+        self._convert_tab = ConvertTab(self, settings=self._settings)
+        self._security_tab = SecurityTab(self, settings=self._settings)
+        self._watermark_tab = WatermarkTab(self, settings=self._settings)
 
         self._compress_tab.running_changed.connect(self._on_tab_running_changed)
         self._merge_tab.running_changed.connect(self._on_tab_running_changed)
@@ -189,16 +189,20 @@ class MainWindow(QMainWindow):
         self._nav_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        for label_key in (
-            "tab_compress",
-            "tab_merge",
-            "tab_split",
-            "tab_pages",
-            "tab_convert",
-            "tab_security",
-            "tab_watermark",
+        for idx, label_key in enumerate(
+            (
+                "tab_compress",
+                "tab_merge",
+                "tab_split",
+                "tab_pages",
+                "tab_convert",
+                "tab_security",
+                "tab_watermark",
+            )
         ):
-            self._nav_list.addItem(QListWidgetItem(strings.get(label_key)))
+            item = QListWidgetItem(strings.get(label_key))
+            item.setToolTip(f"{strings.get(label_key)} (Ctrl+{idx + 1})")
+            self._nav_list.addItem(item)
         self._nav_list.setCurrentRow(0)
         self._nav_list.currentRowChanged.connect(self._on_nav_row_changed)
         self._nav_list.itemSelectionChanged.connect(self._ensure_nav_selection)
@@ -259,6 +263,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self._sidebar)
         root_layout.addWidget(content_wrapper, 1)
         self.setCentralWidget(container)
+        self._register_shortcuts()
 
     # --- Sidebar, stack, and theme accessors ------------------------------------
 
@@ -375,7 +380,9 @@ class MainWindow(QMainWindow):
         ):
             item = self._nav_list.item(idx)
             if item is not None:
-                item.setText(strings.get(key))
+                title = strings.get(key)
+                item.setText(title)
+                item.setToolTip(f"{title} (Ctrl+{idx + 1})")
 
         self._language_label.setText(strings.get("language_label"))
         with QSignalBlocker(self._language_combo):
@@ -608,6 +615,54 @@ class MainWindow(QMainWindow):
     def _copy_error_details(self) -> None:
         self._compress_tab._copy_error_details()
 
+    def _register_shortcuts(self) -> None:
+        self._shortcuts: list[QShortcut] = []
+        for idx in range(self._content_stack.count()):
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{idx + 1}"), self)
+            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            shortcut.activated.connect(lambda i=idx: self.set_current_tool_index(i))
+            self._shortcuts.append(shortcut)
+
+        open_shortcut = QShortcut(QKeySequence("Ctrl+O"), self)
+        open_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        open_shortcut.activated.connect(self.open_active_file_dialog)
+        self._shortcuts.append(open_shortcut)
+
+        cancel_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        cancel_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        cancel_shortcut.activated.connect(self.cancel_active_operation)
+        self._shortcuts.append(cancel_shortcut)
+
+    def open_active_file_dialog(self) -> None:
+        """Open the file picker for the active tool unless a worker is running."""
+        if self.is_running():
+            return
+        active = self._content_stack.currentWidget()
+        if hasattr(active, "open_file_dialog"):
+            active.open_file_dialog()
+
+    def _cancel_running_tabs(self) -> None:
+        if self._compress_tab.is_running():
+            self._compress_tab.cancel_compression()
+        if self._merge_tab.is_running():
+            self._merge_tab.cancel_merge()
+        if self._split_tab.is_running():
+            self._split_tab.cancel_split()
+        if self._pages_tab.is_running():
+            self._pages_tab.cancel_save()
+        if self._convert_tab.is_running():
+            self._convert_tab.cancel_active_work()
+        if self._security_tab.is_running():
+            self._security_tab.cancel_active_work()
+        if self._watermark_tab.is_running():
+            self._watermark_tab.cancel_active_work()
+
+    def cancel_active_operation(self) -> None:
+        """Cooperatively cancel any running worker without closing the window."""
+        if not self.is_running():
+            return
+        self._cancel_running_tabs()
+
     # --- Window close handling --------------------------------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -615,20 +670,7 @@ class MainWindow(QMainWindow):
         self._pages_tab.stop_thumbnail_worker()
         if self.is_running():
             self._close_after_stop = True
-            if self._compress_tab.is_running():
-                self._compress_tab.cancel_compression()
-            if self._merge_tab.is_running():
-                self._merge_tab.cancel_merge()
-            if self._split_tab.is_running():
-                self._split_tab.cancel_split()
-            if self._pages_tab.is_running():
-                self._pages_tab.cancel_save()
-            if self._convert_tab.is_running():
-                self._convert_tab.cancel_active_work()
-            if self._security_tab.is_running():
-                self._security_tab.cancel_active_work()
-            if self._watermark_tab.is_running():
-                self._watermark_tab.cancel_active_work()
+            self._cancel_running_tabs()
             event.ignore()
             return
         super().closeEvent(event)

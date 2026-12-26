@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -44,6 +44,12 @@ from pdftoolkit.ui._shared import (
     format_toolkit_error,
 )
 from pdftoolkit.ui.drop_area import DropArea
+from pdftoolkit.ui.theme import (
+    load_last_input_dir,
+    load_last_output_dir,
+    save_last_input_dir,
+    save_last_output_dir,
+)
 from pdftoolkit.ui.worker import (
     BatchCompressionWorker,
     CompressionWorker,
@@ -69,9 +75,10 @@ class CompressTab(QWidget):
 
     running_changed = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
 
+        self._settings = settings
         self._queue: list[_QueuedPdf] = []
         self._custom_output_dir: Path | None = None
         self._last_result: CompressionResult | None = None
@@ -86,6 +93,7 @@ class CompressTab(QWidget):
             min_height=82,
             dialog_title_key="compress_file_dialog_title",
             compact=True,
+            settings=self._settings,
         )
         self._drop_area.files_selected.connect(self.add_pdfs)
         self._drop_area.invalid_file.connect(self._on_invalid_file)
@@ -795,23 +803,31 @@ class CompressTab(QWidget):
         self._reset_loaded_queue()
         self._drop_area.show_status("", is_error=False)
 
+    def open_file_dialog(self) -> None:
+        """Open the PDF chooser dialog for this tab unless a worker is running."""
+        if self.is_running():
+            return
+        self._drop_area.open_file_dialog()
+
     def _open_add_pdfs_dialog(self) -> None:
         if self.is_running():
             return
+        start_dir = load_last_input_dir(self._settings)
         file_names, _ = QFileDialog.getOpenFileNames(
             self,
             strings.get("compress_file_dialog_title"),
-            "",
+            start_dir,
             strings.get("file_dialog_filter"),
         )
         if file_names:
+            save_last_input_dir(Path(file_names[0]).parent, self._settings)
             self.add_pdfs([Path(name) for name in file_names])
 
     def _open_add_folder_dialog(self) -> None:
         if self.is_running():
             return
-        start_dir = ""
-        if self._queue:
+        start_dir = load_last_input_dir(self._settings)
+        if not start_dir and self._queue:
             start_dir = str(self._queue[0].path.parent)
         chosen = QFileDialog.getExistingDirectory(
             self,
@@ -819,6 +835,7 @@ class CompressTab(QWidget):
             start_dir,
         )
         if chosen:
+            save_last_input_dir(Path(chosen), self._settings)
             self.add_folder(Path(chosen))
 
     def _show_single_file_summary(self, info: PdfInfo) -> None:
@@ -921,13 +938,18 @@ class CompressTab(QWidget):
     def _choose_output_folder(self) -> None:
         if not self._queue or self.is_running():
             return
-        start_dir = str(self._custom_output_dir or self._queue[0].path.parent)
+        start_dir = (
+            str(self._custom_output_dir)
+            if self._custom_output_dir is not None
+            else (load_last_output_dir(self._settings) or str(self._queue[0].path.parent))
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_output_directory(Path(chosen))
 
     # --- Compression execution & worker lifecycle -------------------------------

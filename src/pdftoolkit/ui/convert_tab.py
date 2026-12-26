@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -49,6 +49,7 @@ from pdftoolkit.core.paths import (
 )
 from pdftoolkit.ui._shared import format_file_size, format_toolkit_error
 from pdftoolkit.ui.drop_area import DropArea
+from pdftoolkit.ui.theme import load_last_output_dir, save_last_output_dir
 from pdftoolkit.ui.worker import ImagesToPdfWorker, PdfToImagesWorker
 
 logger = logging.getLogger(__name__)
@@ -67,9 +68,10 @@ class ConvertTab(QWidget):
 
     running_changed = Signal(bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
 
+        self._settings = settings
         # Images -> PDF state
         self._images: list[_QueuedImage] = []
         self._pdf_output_dir: Path | None = None
@@ -147,6 +149,7 @@ class ConvertTab(QWidget):
             dialog_title_key="convert_images_dialog_title",
             hint_key="convert_images_drop_hint",
             button_key="convert_images_add_button",
+            settings=self._settings,
         )
         self._image_drop_area.files_selected.connect(self.add_images)
         self._image_drop_area.invalid_file.connect(self._on_invalid_image_drop)
@@ -278,7 +281,9 @@ class ConvertTab(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        self._pdf_drop_area = DropArea(multiple=False, min_height=92, compact=True)
+        self._pdf_drop_area = DropArea(
+            multiple=False, min_height=92, compact=True, settings=self._settings
+        )
         self._pdf_drop_area.file_selected.connect(self.load_pdf)
         self._pdf_drop_area.invalid_file.connect(self._on_invalid_pdf_drop)
         self._pdf_drop_area.multiple_files_dropped.connect(self._on_multiple_pdfs_dropped)
@@ -800,16 +805,30 @@ class ConvertTab(QWidget):
         else:
             self._pdf_output_path_label.setText(strings.get("output_path_label", path=str(desired)))
 
+    def open_file_dialog(self) -> None:
+        """Open the active mode's chooser dialog unless a worker is running."""
+        if self.is_running():
+            return
+        if self._mode_stack.currentIndex() == 0:
+            self._image_drop_area.open_file_dialog()
+        else:
+            self._pdf_drop_area.open_file_dialog()
+
     def _choose_pdf_output_folder(self) -> None:
         if not self._images or self.is_running():
             return
-        start_dir = str(self._pdf_output_dir or self._images[0].path.parent)
+        start_dir = (
+            str(self._pdf_output_dir)
+            if self._pdf_output_dir is not None
+            else (load_last_output_dir(self._settings) or str(self._images[0].path.parent))
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_pdf_output_directory(Path(chosen))
 
     # --- PDF -> Images loading actions ------------------------------------------
@@ -931,13 +950,16 @@ class ConvertTab(QWidget):
     def _choose_images_output_folder(self) -> None:
         if self._current_pdf is None or self.is_running():
             return
-        start_dir = str(self._images_output_dir or self._current_pdf.path.parent)
+        start_dir = load_last_output_dir(self._settings) or str(
+            self._images_output_dir or self._current_pdf.path.parent
+        )
         chosen = QFileDialog.getExistingDirectory(
             self,
             strings.get("output_folder_dialog_title"),
             start_dir,
         )
         if chosen:
+            save_last_output_dir(Path(chosen), self._settings)
             self.set_images_output_directory(Path(chosen))
 
     # --- Mode toggle & worker execution -----------------------------------------
