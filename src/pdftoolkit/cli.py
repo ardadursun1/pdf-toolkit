@@ -1,6 +1,7 @@
 """Pure-Python command-line interface for PDF Toolkit (zero PySide6/UI imports)."""
 
 import argparse
+import contextlib
 import dataclasses
 import enum
 import json
@@ -153,6 +154,26 @@ def _sanitize_error_message(message: str, secrets: Sequence[str]) -> str:
     return sanitized
 
 
+def _configure_utf8_streams() -> None:
+    """Best-effort UTF-8 reconfiguration for Windows consoles with narrow encodings."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
+def _safe_print(text: str, *, file: Any = None) -> None:
+    """Print ``text`` without crashing when the target stream rejects non-ASCII chars."""
+    target = sys.stdout if file is None else file
+    try:
+        print(text, file=target)
+    except UnicodeEncodeError:
+        enc = getattr(target, "encoding", None) or "utf-8"
+        safe_text = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        print(safe_text, file=target)
+
+
 def _emit_success(
     payload: dict[str, Any],
     summary: str,
@@ -161,9 +182,9 @@ def _emit_success(
     quiet: bool,
 ) -> None:
     if as_json:
-        print(json.dumps(_to_jsonable(payload), ensure_ascii=False))
+        _safe_print(json.dumps(_to_jsonable(payload), ensure_ascii=False))
     elif not quiet:
-        print(summary)
+        _safe_print(summary)
 
 
 def _emit_error(
@@ -175,12 +196,12 @@ def _emit_error(
 ) -> None:
     safe_msg = _sanitize_error_message(message, secrets)
     if as_json:
-        print(
+        _safe_print(
             json.dumps({"ok": False, "error": error_type, "message": safe_msg}, ensure_ascii=False),
             file=sys.stderr,
         )
     else:
-        print(f"Error ({error_type}): {safe_msg}", file=sys.stderr)
+        _safe_print(f"Error ({error_type}): {safe_msg}", file=sys.stderr)
 
 
 def _expand_compress_inputs(raw_inputs: Sequence[str]) -> tuple[list[Path], bool]:
@@ -767,6 +788,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute the PDF Toolkit CLI and return a POSIX-style exit code."""
+    _configure_utf8_streams()
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

@@ -40,6 +40,7 @@ from typing import Protocol
 import pikepdf
 from PIL import Image
 
+from pdftoolkit.core._io import read_bounded_xmp_bytes
 from pdftoolkit.core.errors import (
     CancelledError,
     CorruptedPdfError,
@@ -53,6 +54,7 @@ from pdftoolkit.core.paths import (
     reserve_output_path,
 )
 from pdftoolkit.core.placement import (
+    MAX_FORM_DEPTH,
     ImagePlacement,
     collect_image_placements,
     collect_non_page_image_objgens,
@@ -743,9 +745,8 @@ def _detect_pdfa_part(pdf: pikepdf.Pdf) -> int | None:
     metadata = root.get("/Metadata")
     if not isinstance(metadata, pikepdf.Stream):
         return None
-    try:
-        raw_xmp = bytes(metadata.read_bytes())[:MAX_XMP_SCAN_BYTES]
-    except pikepdf.PdfError:
+    raw_xmp = read_bounded_xmp_bytes(metadata)
+    if raw_xmp is None:
         return None
     match = _PDFA_PART_RE.search(raw_xmp)
     if match is None:
@@ -805,8 +806,9 @@ def _collect_from_resources(
     placements_by_objgen: dict[tuple[int, int], list[ImagePlacement]],
     targets: dict[tuple[int, int], _ImageTarget],
     visited_forms: set[tuple[int, int]],
+    depth: int = 0,
 ) -> None:
-    if not isinstance(resources, pikepdf.Dictionary):
+    if depth > MAX_FORM_DEPTH or not isinstance(resources, pikepdf.Dictionary):
         return
     xobjects = resources.get("/XObject")
     if not isinstance(xobjects, pikepdf.Dictionary):
@@ -823,9 +825,14 @@ def _collect_from_resources(
                     placements=list(placements_by_objgen.get(key, ())),
                 )
         elif subtype == pikepdf.Name.Form and key not in visited_forms:
-            visited_forms.add(key)  # guards against self-referencing forms
+            if key != (0, 0):
+                visited_forms.add(key)  # guards against self-referencing forms
             _collect_from_resources(
-                xobject.get("/Resources"), placements_by_objgen, targets, visited_forms
+                xobject.get("/Resources"),
+                placements_by_objgen,
+                targets,
+                visited_forms,
+                depth=depth + 1,
             )
 
 

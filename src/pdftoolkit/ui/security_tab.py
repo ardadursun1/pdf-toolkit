@@ -829,6 +829,9 @@ class SecurityTab(QWidget):
 
     def _on_mode_toggled(self, mode_id: int, checked: bool) -> None:
         if checked:
+            self._clear_password_fields()
+            self._show_protect_passwords_cb.setChecked(False)
+            self._show_unlock_password_cb.setChecked(False)
             self._mode_stack.setCurrentIndex(mode_id)
             self._clear_feedback_panels()
             self._update_output_label()

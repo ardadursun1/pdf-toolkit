@@ -172,3 +172,11 @@ def test_release_workflow_includes_cli_artifacts() -> None:
         "PDF-Toolkit-CLI-macOS.zip",
     ):
         assert token in release_text
+
+
+def test_release_workflow_uses_least_privilege_permissions() -> None:
+    release_text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "\npermissions:\n  contents: read\n" in release_text
+    assert release_text.count("contents: write") == 1
+    publish_section = release_text.split("\n  publish:\n", maxsplit=1)[1]
+    assert "    permissions:\n      contents: write\n" in publish_section

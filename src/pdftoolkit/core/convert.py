@@ -20,6 +20,8 @@ from pdftoolkit.core._io import (
 from pdftoolkit.core._pdfium import PDFIUM_LOCK
 from pdftoolkit.core.errors import (
     CancelledError,
+    CorruptedPdfError,
+    EncryptedPdfError,
     InsufficientFilesError,
     InvalidImageError,
     PdfNotFoundError,
@@ -428,22 +430,31 @@ def pdf_to_images(
         _check_cancelled(is_cancelled, src_path)
 
         with PDFIUM_LOCK:
-            doc = pypdfium2.PdfDocument(str(src_path))
+            try:
+                doc = pypdfium2.PdfDocument(str(src_path))
+            except pypdfium2.PdfiumError as exc:
+                if "password" in str(exc).lower():
+                    raise EncryptedPdfError(src_path) from exc
+                raise CorruptedPdfError(src_path) from exc
             try:
                 for step_idx, page_num in enumerate(page_numbers, start=1):
                     _check_cancelled(is_cancelled, src_path)
 
-                    page = doc[page_num - 1]
+                    page = None
                     bitmap = None
                     pil_img: Image.Image | None = None
                     export_img: Image.Image | None = None
                     try:
+                        page = doc[page_num - 1]
                         bitmap = page.render(scale=scale)
                         pil_img = bitmap.to_pil().copy()
+                    except pypdfium2.PdfiumError as exc:
+                        raise CorruptedPdfError(src_path) from exc
                     finally:
                         if bitmap is not None:
                             bitmap.close()
-                        page.close()
+                        if page is not None:
+                            page.close()
 
                     desired = default_pdf_image_output_path(
                         src_path, page_num, source_pages, ext, target_dir

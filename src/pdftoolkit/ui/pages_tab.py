@@ -59,6 +59,10 @@ ICON_BOX_SIZE = 116
 GRID_CELL_WIDTH = 146
 GRID_CELL_HEIGHT = 152
 
+# Keeps running thumbnail threads alive (without parent) if stop() timed out,
+# preventing Qt from aborting on "QThread: Destroyed while thread is still running".
+_DETACHED_THUMB_THREADS: set[QThread] = set()
+
 
 class PagesTab(QWidget):
     """Tab widget for previewing, rotating, reordering, and deleting pages of a PDF."""
@@ -607,10 +611,21 @@ class PagesTab(QWidget):
             worker.cancel()
 
         if thread is not None:
+            finished = True
             if thread.isRunning():
                 thread.quit()
-                thread.wait(wait_ms)
-            thread.deleteLater()
+                finished = thread.wait(wait_ms)
+            if finished:
+                thread.deleteLater()
+            else:
+                thread.setParent(None)
+                _DETACHED_THUMB_THREADS.add(thread)
+
+                def _cleanup_detached(t: QThread = thread) -> None:
+                    _DETACHED_THUMB_THREADS.discard(t)
+                    t.deleteLater()
+
+                thread.finished.connect(_cleanup_detached)
 
         self._thumb_worker = None
         self._thumb_thread = None

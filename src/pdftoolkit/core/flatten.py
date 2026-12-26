@@ -452,8 +452,12 @@ def flatten_pdf(
                 remove_file(temp_path)
             raise
 
-    final_path = move_temp_into_place(temp_path, desired_output)
-    committed = True
+    try:
+        final_path = move_temp_into_place(temp_path, desired_output)
+        committed = True
+    finally:
+        if not committed:
+            remove_file(temp_path)
     return FlattenResult(
         source_path=src_path,
         output_path=final_path,

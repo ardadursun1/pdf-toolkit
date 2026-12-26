@@ -9,6 +9,7 @@ import os
 import re
 import tempfile
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -190,6 +191,26 @@ def has_digital_signature(pdf: pikepdf.Pdf) -> bool:
     return any(_scan_signature_nodes(page.obj.get("/Annots"), visited) for page in pdf.pages)
 
 
+def read_bounded_xmp_bytes(metadata: pikepdf.Stream) -> bytes | None:
+    """Read up to ``MAX_XMP_SCAN_BYTES`` from an XMP stream without unbounded inflation."""
+    raw_filter = metadata.get("/Filter")
+    try:
+        if raw_filter is None:
+            return bytes(metadata.read_raw_bytes()[:MAX_XMP_SCAN_BYTES])
+        if isinstance(raw_filter, pikepdf.Name) and raw_filter == pikepdf.Name.FlateDecode:
+            raw = metadata.read_raw_bytes()
+            decompressor = zlib.decompressobj()
+            data = decompressor.decompress(raw, MAX_XMP_SCAN_BYTES)
+            if decompressor.unconsumed_tail:
+                return None
+            return data
+        if len(metadata.read_raw_bytes()) > MAX_XMP_SCAN_BYTES:
+            return None
+        return bytes(metadata.read_bytes())[:MAX_XMP_SCAN_BYTES]
+    except (pikepdf.PdfError, MemoryError, zlib.error):
+        return None
+
+
 def detect_pdfa_part(pdf: pikepdf.Pdf) -> int | None:
     """Return the declared ``pdfaid:part`` integer from ``/Root /Metadata``, or ``None``."""
     root = pdf.Root
@@ -198,9 +219,8 @@ def detect_pdfa_part(pdf: pikepdf.Pdf) -> int | None:
     metadata = root.get("/Metadata")
     if not isinstance(metadata, pikepdf.Stream):
         return None
-    try:
-        raw_xmp = bytes(metadata.read_bytes())[:MAX_XMP_SCAN_BYTES]
-    except pikepdf.PdfError:
+    raw_xmp = read_bounded_xmp_bytes(metadata)
+    if raw_xmp is None:
         return None
     match = _PDFA_PART_RE.search(raw_xmp)
     if match is None:

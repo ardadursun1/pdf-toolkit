@@ -1,5 +1,6 @@
 """Pure-Python text/image watermarking and page numbering using Pillow + pikepdf."""
 
+import math
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from pdftoolkit.core._io import (
 from pdftoolkit.core.convert import MAX_IMAGE_PIXELS, SUPPORTED_IMAGE_EXTENSIONS
 from pdftoolkit.core.errors import (
     CancelledError,
+    CorruptedPdfError,
     InvalidImageError,
     InvalidWatermarkError,
     PdfNotFoundError,
@@ -253,14 +255,43 @@ def _get_page_rotation(page: pikepdf.Page) -> int:
     return 0
 
 
-def _get_visible_box(page: pikepdf.Page) -> tuple[float, float, float, float]:
-    box = page.cropbox if "/CropBox" in page.obj else page.mediabox
-    coords = [float(v) for v in box]
-    llx = min(coords[0], coords[2])
-    lly = min(coords[1], coords[3])
-    urx = max(coords[0], coords[2])
-    ury = max(coords[1], coords[3])
+def _parse_box(raw_box: pikepdf.Object | None) -> tuple[float, float, float, float] | None:
+    if not isinstance(raw_box, pikepdf.Array) or len(raw_box) < 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (
+            float(raw_box[0]),
+            float(raw_box[1]),
+            float(raw_box[2]),
+            float(raw_box[3]),
+        )
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(val) for val in (x0, y0, x1, y1)):
+        return None
+    llx, urx = min(x0, x1), max(x0, x1)
+    lly, ury = min(y0, y1), max(y0, y1)
+    if urx <= llx or ury <= lly:
+        return None
     return llx, lly, urx, ury
+
+
+def _get_visible_box(
+    page: pikepdf.Page,
+    *,
+    source_path: Path = Path(),
+) -> tuple[float, float, float, float]:
+    try:
+        if "/CropBox" in page.obj:
+            parsed = _parse_box(page.obj.get("/CropBox"))
+            if parsed is not None:
+                return parsed
+        parsed = _parse_box(page.mediabox)
+        if parsed is not None:
+            return parsed
+    except (TypeError, ValueError, IndexError, KeyError, pikepdf.PdfError) as exc:
+        raise CorruptedPdfError(source_path) from exc
+    raise CorruptedPdfError(source_path)
 
 
 def _viewer_size(box: tuple[float, float, float, float], rotation: int) -> tuple[float, float]:
@@ -464,7 +495,7 @@ def add_text_watermark(
             for step, page_idx in enumerate(selected, start=1):
                 _check_cancelled(is_cancelled, src_path)
                 page = pdf.pages[page_idx]
-                box = _get_visible_box(page)
+                box = _get_visible_box(page, source_path=src_path)
                 rot = _get_page_rotation(page)
                 vis_w, vis_h = _viewer_size(box, rot)
 
@@ -494,8 +525,12 @@ def add_text_watermark(
                 remove_file(temp_path)
             raise
 
-    final_path = move_temp_into_place(temp_path, desired_output)
-    committed = True
+    try:
+        final_path = move_temp_into_place(temp_path, desired_output)
+        committed = True
+    finally:
+        if not committed:
+            remove_file(temp_path)
     return WatermarkResult(
         source_path=src_path,
         output_path=final_path,
@@ -591,7 +626,7 @@ def add_image_watermark(
             for step, page_idx in enumerate(selected, start=1):
                 _check_cancelled(is_cancelled, src_path)
                 page = pdf.pages[page_idx]
-                box = _get_visible_box(page)
+                box = _get_visible_box(page, source_path=src_path)
                 rot = _get_page_rotation(page)
                 vis_w, vis_h = _viewer_size(box, rot)
 
@@ -621,8 +656,12 @@ def add_image_watermark(
                 remove_file(temp_path)
             raise
 
-    final_path = move_temp_into_place(temp_path, desired_output)
-    committed = True
+    try:
+        final_path = move_temp_into_place(temp_path, desired_output)
+        committed = True
+    finally:
+        if not committed:
+            remove_file(temp_path)
     return WatermarkResult(
         source_path=src_path,
         output_path=final_path,
@@ -699,7 +738,7 @@ def add_page_numbers(
                     num_img.close()
 
                 page = pdf.pages[page_idx]
-                box = _get_visible_box(page)
+                box = _get_visible_box(page, source_path=src_path)
                 rot = _get_page_rotation(page)
                 vis_w, vis_h = _viewer_size(box, rot)
                 vx, vy = _compute_page_number_origin(
@@ -723,8 +762,12 @@ def add_page_numbers(
                 remove_file(temp_path)
             raise
 
-    final_path = move_temp_into_place(temp_path, desired_output)
-    committed = True
+    try:
+        final_path = move_temp_into_place(temp_path, desired_output)
+        committed = True
+    finally:
+        if not committed:
+            remove_file(temp_path)
     return PageNumberResult(
         source_path=src_path,
         output_path=final_path,
