@@ -30,6 +30,9 @@ dev = [
     "pyinstaller>=6.0,<7.0",
 ]
 
+[project.scripts]
+pdftoolkit-cli = "pdftoolkit.cli:main"
+
 [project.gui-scripts]
 pdf-toolkit = "pdftoolkit.main:main"
 
