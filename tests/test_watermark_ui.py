@@ -17,7 +17,7 @@ from pdftoolkit import strings
 from pdftoolkit.core import PageNumberFormat, PageNumberPosition, WatermarkPosition
 from pdftoolkit.ui import watermark_tab as wm_module
 from pdftoolkit.ui.main_window import MainWindow
-from pdftoolkit.ui.theme import LanguageMode
+from pdftoolkit.ui.theme import LanguageMode, save_language_mode
 
 
 @pytest.fixture
@@ -272,7 +272,7 @@ def test_watermark_retranslate_preserves_state_and_warnings(
 ) -> None:
     settings_file = tmp_path / "settings.ini"
     settings = QSettings(str(settings_file), QSettings.Format.IniFormat)
-    strings.set_language("tr")
+    save_language_mode(LanguageMode.TR, settings)
 
     src = _make_signed_pdf(tmp_path / "contract.pdf")
     window = MainWindow(settings=settings)
