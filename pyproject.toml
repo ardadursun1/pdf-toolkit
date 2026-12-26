@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdf-toolkit"
-version = "0.3.0"
+version = "0.4.0"
 description = "Cross-platform desktop PDF toolkit: compress, merge, split, organize pages, convert, protect, and watermark."
 readme = "README.md"
 requires-python = ">=3.11"

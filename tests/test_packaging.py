@@ -26,8 +26,8 @@ def test_pypdfium2_is_runtime_dependency_and_not_duplicated_in_dev() -> None:
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     project = data["project"]
 
-    assert project["version"] == "0.3.0"
-    assert pdftoolkit.__version__ == "0.3.0"
+    assert project["version"] == "0.4.0"
+    assert pdftoolkit.__version__ == "0.4.0"
 
     runtime_deps: list[str] = project["dependencies"]
     runtime_names = [_extract_pkg_name(req) for req in runtime_deps]

@@ -1,6 +1,6 @@
 # PDF Toolkit
 
-A free, open-source, 7-tool local desktop PDF application for Windows and macOS — built with Python, PySide6 (Qt), pikepdf, Pillow, and pypdfium2, with **no AGPL dependencies** and **no cloud uploads**.
+A free, open-source, 7-tool local desktop and CLI PDF application for Windows and macOS — built with Python, PySide6 (Qt), pikepdf, Pillow, and pypdfium2, with **no AGPL dependencies** and **no cloud uploads**.
 
 ![Compress tool](docs/screenshots/compress_tab.png)
 
@@ -12,7 +12,7 @@ A free, open-source, 7-tool local desktop PDF application for Windows and macOS 
 | **Security** | **Watermark** |
 | ![Security tool](docs/screenshots/security_tab.png) | ![Watermark tool](docs/screenshots/watermark_tab.png) |
 
-## Features (v0.3.0)
+## Features (v0.4.0)
 
 ### 1. Compress
 - **Placement-Aware Image Compression**: Parses page and nested Form XObject content-stream transformation matrices (`q`/`Q`, `cm`, Form `/Matrix`, rotated/skewed placements, `/UserUnit`) to compute the true on-page DPI of every raster image. When an image is reused at multiple sizes, the lowest effective DPI (`ref_dpi`) governs downsampling so no placement drops below your target DPI.
@@ -47,6 +47,7 @@ A free, open-source, 7-tool local desktop PDF application for Windows and macOS 
 - **Protect (AES-256)**: Encrypt PDFs with a user/open password, optional owner/permissions password, and granular toggles for **printing**, **copying text/images**, and **modifying the document** (`<name>_protected.pdf`).
 - **Unlock**: Remove password protection when you supply the valid password (`<name>_unlocked.pdf`); skips unencrypted files safely without creating copies.
 - **Metadata Preview & Cleanup**: Inspect DocInfo fields and XMP presence, then sanitize all document metadata and XMP streams in one click (`<name>_cleaned.pdf`).
+- **Flatten**: Vector-preserving form field and annotation flattening that renders `/AP /N` (respecting `/AS`) with a fallback Form XObject when appearances are missing, preserves `/Link` annotations, skips untouched when nothing needs flattening (`skipped=True`), and outputs `<name>_flattened.pdf`.
 
 ### 7. Watermark
 - **Text Watermark**: Stamp crisp, Unicode-safe (full Turkish glyph support) rotated text watermarks with customizable font size, opacity, angle, position, and preset colors (`<name>_watermarked.pdf`).
@@ -54,10 +55,40 @@ A free, open-source, 7-tool local desktop PDF application for Windows and macOS 
 - **Page Numbers**: Add `/Rotate`-aware page numbering (`1, 2, 3`, `1 / 10`, `- 1 -`) with custom starting number, font size, margin, color, position, and optional page ranges (`<name>_numbered.pdf`).
 
 ### Shared Desktop Experience & Safety
-- **Sidebar Navigation, Theme & Live Language Switching**: Left sidebar hosts all 7 tools plus persistent **Light / Dark / System** theme and live **English / Türkçe / System** language selectors (stored via `QSettings`). Switching languages updates every panel immediately without losing loaded files, queues, edits, or results.
+- **Sidebar Navigation, Theme & Live Language Switching**: Left sidebar hosts all 7 tools plus persistent **Light / Dark / neutral-surface System** theme and live **English / Türkçe / System** language selectors (stored via `QSettings`). Switching languages updates every panel immediately without losing loaded files, queues, edits, or results.
+- **Keyboard Shortcuts, Last-Used Folders & Open With**: Switch tools with `Ctrl+1`–`Ctrl+7`, open files with `Ctrl+O`, and cooperatively cancel active work with `Esc`. Remembers your last-used input/output folders via `QSettings` and supports OS **"Open With"** / startup PDF arguments (including macOS `QFileOpenEvent`).
 - **Non-Destructive Atomic Output**: Never modifies or overwrites your original PDFs. Writes via temporary files with numbered collision suffixes (`(1)`, `(2)`, …) and symlink/hardlink + Windows reserved device-name protection.
 - **Document Integrity Warnings**: Detects digital signatures, owner-password permission restrictions, and PDF/A archival metadata (preserving non-object-stream structure for PDF/A-1) and warns clearly in the results panel.
 - **Responsive Cooperative Workers**: All heavy operations run off the UI thread with progress reporting and cooperative cancellation (`QThread.terminate()` is never used).
+
+---
+
+## CLI Usage
+
+A lightweight, pure-Python `argparse` CLI (`pdftoolkit-cli` when installed, or standalone `PDF-Toolkit-CLI`) exposes all 7 tools plus `info` without requiring `PySide6`:
+
+```bash
+# Inspect page count, size, encryption, and integrity flags
+pdftoolkit-cli info report.pdf --json
+
+# Compress to a target size
+pdftoolkit-cli compress scan.pdf --target-size 2MB
+
+# Merge and split
+pdftoolkit-cli merge a.pdf b.pdf -o combined.pdf
+pdftoolkit-cli split combined.pdf --ranges "1-3, 5"
+
+# Convert PDF pages to PNG images
+pdftoolkit-cli convert to-images report.pdf --format png --dpi 150
+
+# Flatten forms/annotations (pass password securely via stdin)
+echo my-password | pdftoolkit-cli security flatten form.pdf --password-stdin
+
+# Add a text watermark
+pdftoolkit-cli watermark text report.pdf "CONFIDENTIAL" --opacity 0.35
+```
+
+Pass `--json` for machine-readable output, `-q` / `--quiet` to suppress human-readable stdout, and `--password-stdin` to avoid exposing passwords in shell history. Exit codes: `0` success, `1` operational error, `2` invalid CLI arguments, `130` cancelled / interrupted.
 
 ---
 
@@ -65,8 +96,12 @@ A free, open-source, 7-tool local desktop PDF application for Windows and macOS 
 
 Pre-built binaries are published on the [**GitHub Releases**](../../releases) page:
 
-- **Windows (10 / 11 x64)**: Download `PDF-Toolkit-windows-X64.exe` and run it directly — no installation or Python runtime required.
-- **macOS (Apple Silicon / arm64)**: Download `PDF-Toolkit-macos-ARM64.zip`, extract it, and move `PDF-Toolkit.app` to your *Applications* folder (or run it in place).
+- **Windows (10 / 11 x64)**:
+  - Desktop GUI: `PDF-Toolkit-windows-X64.exe` (run directly — no installation or Python runtime required)
+  - Standalone CLI: `PDF-Toolkit-CLI-Windows.exe`
+- **macOS (Apple Silicon / arm64)**:
+  - Desktop GUI: `PDF-Toolkit-macos-ARM64.zip` (extract and move `PDF-Toolkit.app` to *Applications*, or run in place)
+  - Standalone CLI: `PDF-Toolkit-CLI-macOS.zip`
 
 ### Unsigned Application Warnings
 
@@ -105,11 +140,9 @@ To guarantee zero silent visual corruption, unsupported or ambiguous image struc
 
 ---
 
-## v0.4 Roadmap
+## Future Ideas
 
-- Command-line interface (CLI) for scriptable automation and batch pipelines
-- OCR / searchable PDF layer generation (evaluating MIT/Apache-licensed engines)
-- AcroForm flattening for read-only archival distribution
+- Optional external OCR plugin for searchable PDF layers
 - Code-signed Windows and macOS installers / notarization
 
 ---
@@ -128,6 +161,9 @@ pip install -e ".[dev]"
 # Launch the desktop UI
 python -m pdftoolkit.main
 
+# Use the CLI
+pdftoolkit-cli --help
+
 # Run tests and linters
 pytest -q --tb=short
 ruff check .
@@ -144,9 +180,10 @@ ruff format --check .
   ```bash
   python scripts/try_compress.py --verify --verify-dpi 150 path/to/document.pdf
   ```
-- Build a standalone Windows `.exe` or macOS `.app` bundle with PyInstaller (automatically verifies bundled `pdfium.dll` / `libpdfium.dylib`):
+- Build a standalone Windows `.exe` or macOS `.app` bundle with PyInstaller (automatically verifies bundled `pdfium.dll` / `libpdfium.dylib`), or build the lightweight `PySide6`-free CLI binary:
   ```bash
   python scripts/build_exe.py
+  python scripts/build_exe.py --target cli
   ```
 - Regenerate deterministic copyright-free test fixtures:
   ```bash
@@ -157,17 +194,17 @@ ruff format --check .
 
 ## Türkçe Özet
 
-**PDF Toolkit**, Windows ve macOS için geliştirilen, MIT lisanslı, açık kaynaklı ve tamamen yerel çalışan 7 araçlı bir masaüstü PDF düzenleme uygulamasıdır (hiçbir AGPL bağımlılığı veya bulut yüklemesi içermez).
+**PDF Toolkit**, Windows ve macOS için geliştirilen, MIT lisanslı, açık kaynaklı ve tamamen yerel çalışan 7 araçlı bir masaüstü ve CLI PDF düzenleme uygulamasıdır (hiçbir AGPL bağımlılığı veya bulut yüklemesi içermez).
 
 - **Sıkıştır (Compress)**: CTM/DPI tabanlı 3 ön ayar (*Düşük* 200 DPI, *Orta* 150 DPI, *Yüksek* 100 DPI), az renkli diyagram/grafiklerde kayıpsız `/FlateDecode` yeniden örnekleme, **Hedef boyut** modu (`72 DPI / Q45` kalite tabanı, en fazla 5 denemeli ikili arama), `/SMask` halo koruması ve çoklu dosya/klasör **toplu sıkıştırma** kuyruğu sunar.
 - **Birleştir (Merge)**: Birden çok PDF dosyasını AcroForm, yer imi ve katmanları koruyarak istediğiniz sırayla tek belgede birleştirir.
 - **Böl (Split)**: Sayfa aralıklarına (`1-3, 5, 8-10`), her sayfaya veya her `N` sayfada bir böler; iptal veya hata durumunda yarım çıktıları geri alır (rollback).
 - **Sayfalar (Pages)**: Arka planda `pypdfium2` ile üretilen küçük resimler üzerinden sayfa silme, sıralama ve `90°`/`180°`/`270°` döndürme yapar.
 - **Dönüştür (Convert)**: Görselleri PDF'e (EXIF yön düzeltme, Görsele Sığdır / A4 / Letter) veya PDF sayfalarını `PNG`/`JPEG` görsellere (`72–300 DPI`, sayfa aralığı destekli) dönüştürür.
-- **Güvenlik (Security)**: AES-256 şifreleme (yazdırma/kopyalama/düzenleme izinleri), parola ile şifre kaldırma ve DocInfo/XMP metadata görüntüleme ile tek tıkla temizleme sağlar.
+- **Güvenlik (Security)**: AES-256 şifreleme (yazdırma/kopyalama/düzenleme izinleri), parola ile şifre kaldırma, DocInfo/XMP metadata görüntüleme ve tek tıkla temizleme ile vektör koruyucu form/açıklama **Düzleştirme (Flatten)** (`/Link` bağlantıları korunur, `<ad>_flattened.pdf`) sunar.
 - **Filigran (Watermark)**: Türkçe karakter uyumlu metin filigranı, şeffaf görsel/logo filigranı ve sayfa `/Rotate` açısına uyumlu sayfa numarası ekler.
-- **Tema, dil ve güvenlik**: Sol kenar çubuğunda kalıcı **Açık / Koyu / Sistem tema** ve uygulama içi canlı **TR / EN dil seçici** bulunur. Orijinal dosyalar asla ezilmez; dijital imzalı, sahip parolalı ve PDF/A belgelerde kullanıcı açıkça uyarılır.
-- **İmzasız uygulama ve platform durumu**: Windows'ta ilk açılışta SmartScreen uyarısı çıkarsa *Ek bilgi → Yine de çalıştır* adımlarını izleyin. macOS `.app` paketi GitHub Actions üzerinde otomatik derlenip test edilmektedir ancak henüz fiziksel bir Mac cihazda doğrulanmamıştır (*deneysel*).
+- **CLI ve masaüstü deneyimi**: `PySide6` gerektirmeyen `pdftoolkit-cli` / `PDF-Toolkit-CLI` komut satırı aracı 7 aracın tamamını ve `info` / `security flatten` komutlarını (`--json`, `--password-stdin`) destekler. Arayüzde kalıcı **Açık / Koyu / nötr Sistem tema**, canlı **TR / EN dil seçici**, klavye kısayolları (`Ctrl+1..7`, `Ctrl+O`, `Esc`), kalıcı son girdi/çıktı klasörü ve **"Birlikte Aç"** başlangıç dosyası desteği (macOS `QFileOpenEvent` dahil) bulunur.
+- **İmzasız uygulama ve platform durumu**: GitHub Releases üzerinde Windows ve macOS için GUI + CLI olmak üzere 4 derleme varlığı yayınlanır. Windows'ta ilk açılışta SmartScreen uyarısı çıkarsa *Ek bilgi → Yine de çalıştır* adımlarını izleyin. macOS `.app` paketi GitHub Actions üzerinde otomatik derlenip test edilmektedir ancak henüz fiziksel bir Mac cihazda doğrulanmamıştır (*deneysel*).
 
 ---
 
