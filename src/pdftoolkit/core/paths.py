@@ -14,6 +14,7 @@ UNLOCKED_TAG = "unlocked"
 CLEANED_TAG = "cleaned"
 WATERMARKED_TAG = "watermarked"
 NUMBERED_TAG = "numbered"
+FLATTENED_TAG = "flattened"
 MAX_NUMBERED_CANDIDATES = 10_000
 WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -164,6 +165,11 @@ def default_watermarked_output_path(source: Path, output_dir: Path | None = None
 def default_numbered_output_path(source: Path, output_dir: Path | None = None) -> Path:
     """Return ``<dir>/<stem>_numbered.pdf`` in ``output_dir`` or next to ``source``."""
     return default_output_path(Path(source), NUMBERED_TAG, output_dir=output_dir)
+
+
+def default_flattened_output_path(source: Path, output_dir: Path | None = None) -> Path:
+    """Return ``<dir>/<stem>_flattened.pdf`` in ``output_dir`` or next to ``source``."""
+    return default_output_path(Path(source), FLATTENED_TAG, output_dir=output_dir)
 
 
 def _candidates(desired: Path) -> Iterator[Path]:

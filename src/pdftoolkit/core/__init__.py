@@ -37,6 +37,7 @@ from pdftoolkit.core.errors import (
     PdfToolkitError,
     PdfWriteError,
 )
+from pdftoolkit.core.flatten import FlattenResult, flatten_pdf
 from pdftoolkit.core.info import PdfInfo, get_pdf_info
 from pdftoolkit.core.merge import MergeResult, merge_pdfs
 from pdftoolkit.core.pages import PageEditResult, PageSpec, edit_pdf_pages
@@ -79,6 +80,7 @@ __all__ = [
     "CorruptedPdfError",
     "EncryptedPdfError",
     "EncryptionPermissions",
+    "FlattenResult",
     "ImageFormat",
     "ImagePlacement",
     "ImagesToPdfResult",
@@ -125,6 +127,7 @@ __all__ = [
     "decrypt_pdf",
     "edit_pdf_pages",
     "encrypt_pdf",
+    "flatten_pdf",
     "get_pdf_info",
     "images_to_pdf",
     "merge_pdfs",

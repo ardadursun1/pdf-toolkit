@@ -5,6 +5,7 @@ import pytest
 from pdftoolkit.core.paths import (
     default_cleaned_output_path,
     default_edited_output_path,
+    default_flattened_output_path,
     default_images_pdf_output_path,
     default_merged_output_path,
     default_numbered_output_path,
@@ -246,3 +247,23 @@ def test_default_watermark_and_numbered_output_paths(tmp_path: Path) -> None:
         for helper in (default_watermarked_output_path, default_numbered_output_path):
             with pytest.raises(PdfWriteError):
                 reserve_output_path(helper(src, tmp_path / bad_dir_name))
+
+
+def test_default_flattened_output_path_and_reserved_names(tmp_path: Path) -> None:
+    from pdftoolkit.core.errors import PdfWriteError
+
+    src = tmp_path / "Form.PDF"
+    custom_dir = tmp_path / "duz"
+    custom_dir.mkdir()
+
+    assert default_flattened_output_path(src) == tmp_path / "Form_flattened.pdf"
+    assert default_flattened_output_path(src, custom_dir) == custom_dir / "Form_flattened.pdf"
+
+    first = reserve_output_path(default_flattened_output_path(src, custom_dir))
+    second = reserve_output_path(default_flattened_output_path(src, custom_dir))
+    assert first == custom_dir / "Form_flattened.pdf"
+    assert second == custom_dir / "Form_flattened (1).pdf"
+
+    for bad_dir_name in ("NUL", "CON.pdf", "aux", "LPT2"):
+        with pytest.raises(PdfWriteError):
+            reserve_output_path(default_flattened_output_path(src, tmp_path / bad_dir_name))
