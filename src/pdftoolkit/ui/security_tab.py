@@ -27,6 +27,7 @@ from pdftoolkit import strings
 from pdftoolkit.core import (
     EncryptedPdfError,
     EncryptionPermissions,
+    FlattenResult,
     MetadataCleanResult,
     PdfInfo,
     PdfMetadata,
@@ -37,6 +38,7 @@ from pdftoolkit.core import (
 )
 from pdftoolkit.core.paths import (
     default_cleaned_output_path,
+    default_flattened_output_path,
     default_protected_output_path,
     default_unlocked_output_path,
 )
@@ -47,15 +49,21 @@ from pdftoolkit.ui._shared import (
 )
 from pdftoolkit.ui.drop_area import DropArea
 from pdftoolkit.ui.theme import load_last_output_dir, save_last_output_dir
-from pdftoolkit.ui.worker import CleanMetadataWorker, DecryptPdfWorker, EncryptPdfWorker
+from pdftoolkit.ui.worker import (
+    CleanMetadataWorker,
+    DecryptPdfWorker,
+    EncryptPdfWorker,
+    FlattenPdfWorker,
+)
 
 logger = logging.getLogger(__name__)
 
-_ActiveSecurityWorker = EncryptPdfWorker | DecryptPdfWorker | CleanMetadataWorker
+_ActiveSecurityWorker = EncryptPdfWorker | DecryptPdfWorker | CleanMetadataWorker | FlattenPdfWorker
 
 _MODE_PROTECT = 0
 _MODE_UNLOCK = 1
 _MODE_METADATA = 2
+_MODE_FLATTEN = 3
 
 
 class SecurityTab(QWidget):
@@ -77,6 +85,7 @@ class SecurityTab(QWidget):
 
         self._last_security_result: SecurityResult | None = None
         self._last_clean_result: MetadataCleanResult | None = None
+        self._last_flatten_result: FlattenResult | None = None
         self._last_result_mode: int | None = None
 
         self._thread: QThread | None = None
@@ -94,25 +103,29 @@ class SecurityTab(QWidget):
         self._mode_group = QGroupBox(strings.get("security_mode_group_title"))
         mode_row = QHBoxLayout(self._mode_group)
         mode_row.setContentsMargins(10, 5, 10, 5)
-        mode_row.setSpacing(16)
+        mode_row.setSpacing(12)
         self._radio_protect = QRadioButton(strings.get("security_mode_protect"))
         self._radio_unlock = QRadioButton(strings.get("security_mode_unlock"))
         self._radio_metadata = QRadioButton(strings.get("security_mode_metadata"))
+        self._radio_flatten = QRadioButton(strings.get("security_mode_flatten"))
         self._radio_protect.setChecked(True)
         self._mode_buttons = QButtonGroup(self)
         self._mode_buttons.addButton(self._radio_protect, _MODE_PROTECT)
         self._mode_buttons.addButton(self._radio_unlock, _MODE_UNLOCK)
         self._mode_buttons.addButton(self._radio_metadata, _MODE_METADATA)
+        self._mode_buttons.addButton(self._radio_flatten, _MODE_FLATTEN)
         self._mode_buttons.idToggled.connect(self._on_mode_toggled)
         mode_row.addWidget(self._radio_protect)
         mode_row.addWidget(self._radio_unlock)
         mode_row.addWidget(self._radio_metadata)
+        mode_row.addWidget(self._radio_flatten)
         mode_row.addStretch()
 
         self._mode_stack = QStackedWidget(self)
         self._mode_stack.addWidget(self._build_protect_page())
         self._mode_stack.addWidget(self._build_unlock_page())
         self._mode_stack.addWidget(self._build_metadata_page())
+        self._mode_stack.addWidget(self._build_flatten_page())
 
         # Shared output folder group
         self._output_group = QGroupBox(strings.get("output_group_title"))
@@ -143,6 +156,10 @@ class SecurityTab(QWidget):
         self._clean_metadata_button.setMinimumHeight(32)
         self._clean_metadata_button.clicked.connect(self.start_clean_metadata)
 
+        self._flatten_button = QPushButton(strings.get("security_flatten_button"))
+        self._flatten_button.setMinimumHeight(32)
+        self._flatten_button.clicked.connect(self.start_flatten)
+
         self._progress_bar = QProgressBar()
         self._progress_bar.setVisible(False)
         self._progress_bar.setTextVisible(True)
@@ -155,6 +172,7 @@ class SecurityTab(QWidget):
         action_row.addWidget(self._protect_button)
         action_row.addWidget(self._unlock_button)
         action_row.addWidget(self._clean_metadata_button)
+        action_row.addWidget(self._flatten_button)
         action_row.addWidget(self._progress_bar, stretch=1)
         action_row.addWidget(self._cancel_button)
 
@@ -366,6 +384,46 @@ class SecurityTab(QWidget):
         layout.addWidget(self._metadata_group)
         return page
 
+    def _build_flatten_page(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self._flatten_group = QGroupBox(strings.get("security_mode_flatten"))
+        wrap = QVBoxLayout(self._flatten_group)
+        wrap.setContentsMargins(10, 6, 10, 8)
+        wrap.setSpacing(6)
+
+        self._flatten_form = QFormLayout()
+        self._flatten_form.setSpacing(6)
+        self._flatten_password_label = QLabel(strings.get("security_flatten_password_label"))
+        self._flatten_password_input = QLineEdit()
+        self._flatten_password_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._flatten_password_input.setPlaceholderText(
+            strings.get("security_unlock_password_placeholder")
+        )
+        self._flatten_form.addRow(self._flatten_password_label, self._flatten_password_input)
+
+        self._flatten_forms_cb = QCheckBox(strings.get("security_flatten_forms_cb"))
+        self._flatten_forms_cb.setChecked(True)
+        self._flatten_forms_cb.toggled.connect(self._update_controls_state)
+
+        self._flatten_annotations_cb = QCheckBox(strings.get("security_flatten_annotations_cb"))
+        self._flatten_annotations_cb.setChecked(True)
+        self._flatten_annotations_cb.toggled.connect(self._update_controls_state)
+
+        self._flatten_hint_label = QLabel(strings.get("security_flatten_select_one_hint"))
+        self._flatten_hint_label.setWordWrap(True)
+        self._flatten_hint_label.setVisible(False)
+
+        wrap.addLayout(self._flatten_form)
+        wrap.addWidget(self._flatten_forms_cb)
+        wrap.addWidget(self._flatten_annotations_cb)
+        wrap.addWidget(self._flatten_hint_label)
+        layout.addWidget(self._flatten_group)
+        return page
+
     # --- Properties for inspection & testing ------------------------------------
 
     @property
@@ -395,6 +453,26 @@ class SecurityTab(QWidget):
     @property
     def radio_metadata(self) -> QRadioButton:
         return self._radio_metadata
+
+    @property
+    def radio_flatten(self) -> QRadioButton:
+        return self._radio_flatten
+
+    @property
+    def flatten_forms_checkbox(self) -> QCheckBox:
+        return self._flatten_forms_cb
+
+    @property
+    def flatten_annotations_checkbox(self) -> QCheckBox:
+        return self._flatten_annotations_cb
+
+    @property
+    def flatten_password_input(self) -> QLineEdit:
+        return self._flatten_password_input
+
+    @property
+    def flatten_button(self) -> QPushButton:
+        return self._flatten_button
 
     @property
     def mode_stack(self) -> QStackedWidget:
@@ -482,7 +560,9 @@ class SecurityTab(QWidget):
             return default_protected_output_path(self._source_path, self._output_dir)
         if mode == _MODE_UNLOCK:
             return default_unlocked_output_path(self._source_path, self._output_dir)
-        return default_cleaned_output_path(self._source_path, self._output_dir)
+        if mode == _MODE_METADATA:
+            return default_cleaned_output_path(self._source_path, self._output_dir)
+        return default_flattened_output_path(self._source_path, self._output_dir)
 
     def set_output_directory(self, folder: Path) -> None:
         self._output_dir = Path(folder)
@@ -497,6 +577,7 @@ class SecurityTab(QWidget):
         self._radio_protect.setText(strings.get("security_mode_protect"))
         self._radio_unlock.setText(strings.get("security_mode_unlock"))
         self._radio_metadata.setText(strings.get("security_mode_metadata"))
+        self._radio_flatten.setText(strings.get("security_mode_flatten"))
 
         self._protect_group.setTitle(strings.get("security_mode_protect"))
         self._source_password_label.setText(strings.get("security_source_password_label"))
@@ -532,11 +613,21 @@ class SecurityTab(QWidget):
         )
         self._read_metadata_button.setText(strings.get("security_read_metadata_button"))
 
+        self._flatten_group.setTitle(strings.get("security_mode_flatten"))
+        self._flatten_password_label.setText(strings.get("security_flatten_password_label"))
+        self._flatten_password_input.setPlaceholderText(
+            strings.get("security_unlock_password_placeholder")
+        )
+        self._flatten_forms_cb.setText(strings.get("security_flatten_forms_cb"))
+        self._flatten_annotations_cb.setText(strings.get("security_flatten_annotations_cb"))
+        self._flatten_hint_label.setText(strings.get("security_flatten_select_one_hint"))
+
         self._output_group.setTitle(strings.get("output_group_title"))
         self._change_folder_button.setText(strings.get("change_folder_button"))
         self._protect_button.setText(strings.get("security_protect_button"))
         self._unlock_button.setText(strings.get("security_unlock_button"))
         self._clean_metadata_button.setText(strings.get("security_clean_metadata_button"))
+        self._flatten_button.setText(strings.get("security_flatten_button"))
         self._cancel_button.setText(strings.get("cancel_button"))
         self._result_group.setTitle(strings.get("result_group_title"))
         self._warnings_title_label.setText(strings.get("warnings_title"))
@@ -550,7 +641,9 @@ class SecurityTab(QWidget):
         self._update_output_label()
 
         if self._result_group.isVisible():
-            if self._last_clean_result is not None:
+            if self._last_flatten_result is not None:
+                self._populate_flatten_result_panel(self._last_flatten_result)
+            elif self._last_clean_result is not None:
                 self._populate_clean_result_panel(self._last_clean_result)
             elif self._last_security_result is not None and self._last_result_mode is not None:
                 self._populate_security_result_panel(
@@ -684,6 +777,7 @@ class SecurityTab(QWidget):
         self._owner_password_input.clear()
         self._unlock_password_input.clear()
         self._metadata_password_input.clear()
+        self._flatten_password_input.clear()
 
     def _show_loaded_file_summary(self) -> None:
         if self._source_path is None:
@@ -830,6 +924,27 @@ class SecurityTab(QWidget):
         )
         self._launch_worker(worker, mode=_MODE_METADATA, status_key="status_cleaning_metadata")
 
+    def start_flatten(self) -> None:
+        """Start ``FlattenPdfWorker`` on a background ``QThread``."""
+        if self._source_path is None or self.is_running():
+            return
+        forms = self._flatten_forms_cb.isChecked()
+        annots = self._flatten_annotations_cb.isChecked()
+        if not forms and not annots:
+            self._drop_area.show_status(
+                strings.get("security_flatten_select_one_hint"),
+                is_error=True,
+            )
+            return
+        worker = FlattenPdfWorker(
+            self._source_path,
+            flatten_forms=forms,
+            flatten_annotations=annots,
+            password=self._flatten_password_input.text(),
+            output=self.desired_output_path(),
+        )
+        self._launch_worker(worker, mode=_MODE_FLATTEN, status_key="status_flattening")
+
     def _launch_worker(self, worker: _ActiveSecurityWorker, *, mode: int, status_key: str) -> None:
         self._clear_feedback_panels()
         if self._drop_area.is_error_status():
@@ -846,6 +961,8 @@ class SecurityTab(QWidget):
         thread.started.connect(worker.run)
         if mode == _MODE_METADATA:
             worker.finished.connect(self._on_clean_finished)
+        elif mode == _MODE_FLATTEN:
+            worker.finished.connect(self._on_flatten_finished)
         else:
             worker.finished.connect(self._on_security_finished)
         worker.cancelled.connect(self._on_worker_cancelled)
@@ -876,8 +993,16 @@ class SecurityTab(QWidget):
     def _on_clean_finished(self, result: MetadataCleanResult) -> None:
         self._last_clean_result = result
         self._last_security_result = None
+        self._last_flatten_result = None
         self._progress_status_label.setVisible(False)
         self._populate_clean_result_panel(result)
+
+    def _on_flatten_finished(self, result: FlattenResult) -> None:
+        self._last_flatten_result = result
+        self._last_security_result = None
+        self._last_clean_result = None
+        self._progress_status_label.setVisible(False)
+        self._populate_flatten_result_panel(result)
 
     def _on_worker_cancelled(self) -> None:
         self._progress_status_label.setText(strings.get("status_cancelled"))
@@ -913,6 +1038,11 @@ class SecurityTab(QWidget):
         self._mode_group.setEnabled(not running)
         self._mode_stack.setEnabled(not running)
         self._protect_form.setRowVisible(0, self._is_password_protected)
+        self._flatten_form.setRowVisible(0, self._is_password_protected)
+        flatten_selected = (
+            self._flatten_forms_cb.isChecked() or self._flatten_annotations_cb.isChecked()
+        )
+        self._flatten_hint_label.setVisible(not flatten_selected)
         self._unlock_hint_label.setVisible(has_file and not self._is_password_protected)
         self._read_metadata_button.setEnabled(not running and has_file)
         self._change_folder_button.setEnabled(not running and has_file)
@@ -923,6 +1053,8 @@ class SecurityTab(QWidget):
         self._unlock_button.setEnabled(not running and has_file)
         self._clean_metadata_button.setVisible(mode == _MODE_METADATA)
         self._clean_metadata_button.setEnabled(not running and has_file)
+        self._flatten_button.setVisible(mode == _MODE_FLATTEN)
+        self._flatten_button.setEnabled(not running and has_file and flatten_selected)
 
         self._progress_bar.setVisible(running)
         self._cancel_button.setVisible(running)
@@ -933,6 +1065,7 @@ class SecurityTab(QWidget):
     def _clear_feedback_panels(self) -> None:
         self._last_security_result = None
         self._last_clean_result = None
+        self._last_flatten_result = None
         self._result_group.setVisible(False)
         self._warnings_title_label.setVisible(False)
         self._warnings_label.setVisible(False)
@@ -1016,6 +1149,39 @@ class SecurityTab(QWidget):
         )
         self._result_group.setVisible(True)
 
+    def _populate_flatten_result_panel(self, result: FlattenResult) -> None:
+        if result.skipped:
+            self._result_headline_label.setText(strings.get("security_flatten_skipped"))
+            self._result_output_label.setVisible(False)
+            self._show_in_folder_button.setVisible(False)
+            self._apply_warnings(
+                has_digital_signature=False,
+                encryption_removed=False,
+                is_pdfa=False,
+            )
+            self._result_group.setVisible(True)
+            return
+
+        self._result_headline_label.setText(
+            strings.get(
+                "security_flatten_result_summary",
+                pages=result.flattened_pages,
+                size=format_file_size(result.output_size),
+                forms=result.flattened_forms,
+                annotations=result.flattened_annotations,
+            )
+        )
+        output_name = result.output_path.name if result.output_path is not None else ""
+        self._result_output_label.setText(strings.get("result_output_file", name=output_name))
+        self._result_output_label.setVisible(True)
+        self._show_in_folder_button.setVisible(result.output_path is not None)
+        self._apply_warnings(
+            has_digital_signature=result.has_digital_signature,
+            encryption_removed=result.encryption_removed,
+            is_pdfa=result.is_pdfa,
+        )
+        self._result_group.setVisible(True)
+
     def _show_unexpected_error(self, exc: Exception) -> None:
         self._drop_area.show_status(strings.get("error_unexpected_general"), is_error=True)
         self._error_details_text.setPlainText(f"{type(exc).__name__}: {exc}")
@@ -1030,7 +1196,9 @@ class SecurityTab(QWidget):
 
     def _open_output_folder(self) -> None:
         folder: Path | None = None
-        if self._last_clean_result is not None:
+        if self._last_flatten_result is not None and self._last_flatten_result.output_path:
+            folder = self._last_flatten_result.output_path.parent
+        elif self._last_clean_result is not None:
             folder = self._last_clean_result.output_path.parent
         elif self._last_security_result is not None and self._last_security_result.output_path:
             folder = self._last_security_result.output_path.parent

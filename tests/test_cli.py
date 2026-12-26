@@ -364,3 +364,110 @@ def test_watermark_text_image_and_page_numbers(
     )
     assert json.loads(capsys.readouterr().out)["numbered_pages"] == 3
     assert wm_num.exists()
+
+
+def test_security_flatten_cli_modes_skipped_and_password_stdin(
+    fixtures_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import pikepdf
+
+    src = tmp_path / "form_cli.pdf"
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page(page_size=(400, 300))
+        ap_form = pdf.make_stream(b"q 0 0 1 rg 0 0 120 24 re f Q")
+        ap_form.Type, ap_form.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+        ap_form.BBox = pikepdf.Array([0, 0, 120, 24])
+        widget = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                FT=pikepdf.Name.Tx,
+                T="Field1",
+                Rect=pikepdf.Array([40, 200, 160, 224]),
+                AP=pikepdf.Dictionary(N=pdf.make_indirect(ap_form)),
+            )
+        )
+        stamp_ap = pdf.make_stream(b"q 1 0 0 rg 0 0 80 30 re f Q")
+        stamp_ap.Type, stamp_ap.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+        stamp_ap.BBox = pikepdf.Array([0, 0, 80, 30])
+        stamp = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Stamp,
+                Rect=pikepdf.Array([40, 120, 120, 150]),
+                AP=pikepdf.Dictionary(N=pdf.make_indirect(stamp_ap)),
+            )
+        )
+        pdf.pages[0].obj.Annots = pikepdf.Array([widget, stamp])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([widget]))
+        pdf.save(src)
+
+    # Both disabled -> exit 1
+    assert main(["security", "flatten", str(src), "--no-forms", "--no-annotations", "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["ok"] is False
+
+    # Default (forms + annotations)
+    out_all = tmp_path / "all.pdf"
+    assert main(["security", "flatten", str(src), "-o", str(out_all), "--json"]) == 0
+    data_all = json.loads(capsys.readouterr().out)
+    assert data_all["flattened_forms"] == 1
+    assert data_all["flattened_annotations"] == 1
+    assert out_all.exists()
+
+    # Forms only (--no-annotations)
+    out_forms = tmp_path / "forms_only.pdf"
+    assert (
+        main(["security", "flatten", str(src), "--no-annotations", "-o", str(out_forms), "--json"])
+        == 0
+    )
+    data_forms = json.loads(capsys.readouterr().out)
+    assert data_forms["flattened_forms"] == 1
+    assert data_forms["flattened_annotations"] == 0
+
+    # Annotations only (--no-forms)
+    out_annots = tmp_path / "annots_only.pdf"
+    assert (
+        main(["security", "flatten", str(src), "--no-forms", "-o", str(out_annots), "--json"]) == 0
+    )
+    data_annots = json.loads(capsys.readouterr().out)
+    assert data_annots["flattened_forms"] == 0
+    assert data_annots["flattened_annotations"] == 1
+
+    # Plain PDF -> skipped=True, exit 0
+    assert main(["security", "flatten", str(fixtures_dir / "text_3_pages.pdf"), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["skipped"] is True
+
+    # Encrypted PDF via --password-stdin with no leak
+    secret = "FlatSecret-42!"
+    locked = tmp_path / "locked_cli.pdf"
+    out_locked = tmp_path / "locked_flat.pdf"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{secret}\n"))
+    assert (
+        main(["security", "encrypt", str(src), "--password-stdin", "-o", str(locked), "--json"])
+        == 0
+    )
+    capsys.readouterr()
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{secret}\n"))
+    assert (
+        main(
+            [
+                "security",
+                "flatten",
+                str(locked),
+                "--password-stdin",
+                "-o",
+                str(out_locked),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert secret not in captured.out
+    assert secret not in captured.err
+    assert json.loads(captured.out)["ok"] is True
+    assert out_locked.exists()

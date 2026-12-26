@@ -281,6 +281,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "security_mode_protect": "Protect",
         "security_mode_unlock": "Unlock",
         "security_mode_metadata": "Clean Metadata",
+        "security_mode_flatten": "Flatten",
         "security_encrypted_file_summary": "{name} — Password protected · {size}",
         "security_user_password_label": "User password (open):",
         "security_user_password_placeholder": "Password required to open PDF",
@@ -317,6 +318,18 @@ _STRINGS: dict[str, dict[str, str]] = {
         "status_cleaning_metadata": "Cleaning metadata…",
         "security_clean_result_summary": (
             "Cleaned metadata ({size}) · Fields removed: {removed} · XMP removed: {xmp}"
+        ),
+        "security_flatten_forms_cb": "Flatten form fields",
+        "security_flatten_annotations_cb": "Flatten annotations (preserves links)",
+        "security_flatten_select_one_hint": "Select at least one option to flatten.",
+        "security_flatten_password_label": "Password (for locked PDF):",
+        "security_flatten_button": "Flatten PDF",
+        "status_flattening": "Flattening PDF…",
+        "security_flatten_result_summary": (
+            "Flattened {pages} page(s) ({size}) · Forms: {forms} · Annotations: {annotations}"
+        ),
+        "security_flatten_skipped": (
+            "No matching form fields or annotations were found; no new file was created."
         ),
         "security_yes": "Yes",
         "security_no": "No",
@@ -663,6 +676,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "security_mode_protect": "Şifre Ekle",
         "security_mode_unlock": "Şifre Kaldır",
         "security_mode_metadata": "Metadata Temizle",
+        "security_mode_flatten": "Düzleştir",
         "security_encrypted_file_summary": "{name} — Parola korumalı · {size}",
         "security_user_password_label": "Kullanıcı parolası (açılış):",
         "security_user_password_placeholder": "PDF açılırken istenecek parola",
@@ -697,6 +711,18 @@ _STRINGS: dict[str, dict[str, str]] = {
         "status_cleaning_metadata": "Metadata temizleniyor…",
         "security_clean_result_summary": (
             "Metadata temizlendi ({size}) · Silinen alan: {removed} · XMP silindi: {xmp}"
+        ),
+        "security_flatten_forms_cb": "Form alanlarını düzleştir",
+        "security_flatten_annotations_cb": "Açıklamaları düzleştir (bağlantılar korunur)",
+        "security_flatten_select_one_hint": "Düzleştirmek için en az bir seçenek işaretleyin.",
+        "security_flatten_password_label": "Parola (kilitli PDF için):",
+        "security_flatten_button": "PDF'i Düzleştir",
+        "status_flattening": "PDF düzleştiriliyor…",
+        "security_flatten_result_summary": (
+            "{pages} sayfa düzleştirildi ({size}) · Formlar: {forms} · Açıklamalar: {annotations}"
+        ),
+        "security_flatten_skipped": (
+            "Düzleştirilecek form alanı veya açıklama bulunamadı; yeni dosya oluşturulmadı."
         ),
         "security_yes": "Evet",
         "security_no": "Hayır",

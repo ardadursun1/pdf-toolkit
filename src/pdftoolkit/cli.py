@@ -35,6 +35,7 @@ from pdftoolkit.core import (
     decrypt_pdf,
     edit_pdf_pages,
     encrypt_pdf,
+    flatten_pdf,
     get_pdf_info,
     images_to_pdf,
     merge_pdfs,
@@ -500,6 +501,32 @@ def _cmd_security_clean_metadata(
     return payload, summary, EXIT_OK
 
 
+def _cmd_security_flatten(
+    args: argparse.Namespace, secrets: list[str]
+) -> tuple[dict[str, Any], str, int]:
+    source = Path(args.source)
+    output = Path(args.output) if args.output else None
+    pw = _read_password_stdin() if args.password_stdin else (args.password or "")
+    secrets.append(pw)
+    res = flatten_pdf(
+        source,
+        flatten_forms=not args.no_forms,
+        flatten_annotations=not args.no_annotations,
+        password=pw,
+        output=output,
+    )
+    payload = {"ok": True, "command": "security flatten", **_to_jsonable(res)}
+    if res.skipped or res.output_path is None:
+        summary = f"Skipped {source.name}: no matching form fields or annotations"
+    else:
+        summary = (
+            f"Flattened {source.name} -> {res.output_path.name} "
+            f"(pages={res.flattened_pages}, forms={res.flattened_forms}, "
+            f"annotations={res.flattened_annotations})"
+        )
+    return payload, summary, EXIT_OK
+
+
 def _cmd_watermark_text(args: argparse.Namespace) -> tuple[dict[str, Any], str, int]:
     source = Path(args.source)
     output = Path(args.output) if args.output else None
@@ -687,6 +714,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--password-stdin", action="store_true")
     p_clean.add_argument("-o", "--output", default=None)
 
+    p_flat = sec_sub.add_parser(
+        "flatten", help="Flatten interactive form fields and/or annotations.", parents=[sub_common]
+    )
+    p_flat.add_argument("source", help="Input PDF path.")
+    p_flat.add_argument("--no-forms", action="store_true")
+    p_flat.add_argument("--no-annotations", action="store_true")
+    p_flat.add_argument("--password", default="")
+    p_flat.add_argument("--password-stdin", action="store_true")
+    p_flat.add_argument("-o", "--output", default=None)
+
     # watermark
     p_wm = subparsers.add_parser(
         "watermark", help="Add text/image watermarks or page numbers.", parents=[sub_common]
@@ -764,6 +801,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 payload, summary, code = _cmd_security_decrypt(args, secrets)
             elif args.security_cmd == "metadata":
                 payload, summary, code = _cmd_security_metadata(args, secrets)
+            elif args.security_cmd == "flatten":
+                payload, summary, code = _cmd_security_flatten(args, secrets)
             else:
                 payload, summary, code = _cmd_security_clean_metadata(args, secrets)
         elif args.command == "watermark":

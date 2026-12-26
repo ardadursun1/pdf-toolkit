@@ -251,3 +251,107 @@ def test_security_metadata_preview_clean_warnings_and_retranslate(
             assert not window.is_running()
     finally:
         strings.set_language(original_lang)
+
+
+def _make_form_and_stamp_pdf(path: Path) -> Path:
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page(page_size=(400, 300))
+        ap_form = pdf.make_stream(b"q 0 0 1 rg 0 0 120 24 re f Q")
+        ap_form.Type, ap_form.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+        ap_form.BBox = pikepdf.Array([0, 0, 120, 24])
+        widget = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Widget,
+                FT=pikepdf.Name.Tx,
+                T="Name",
+                Rect=pikepdf.Array([40, 200, 160, 224]),
+                AP=pikepdf.Dictionary(N=pdf.make_indirect(ap_form)),
+            )
+        )
+        stamp_ap = pdf.make_stream(b"q 1 0 0 rg 0 0 80 30 re f Q")
+        stamp_ap.Type, stamp_ap.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+        stamp_ap.BBox = pikepdf.Array([0, 0, 80, 30])
+        stamp = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Annot,
+                Subtype=pikepdf.Name.Stamp,
+                Rect=pikepdf.Array([40, 120, 120, 150]),
+                AP=pikepdf.Dictionary(N=pdf.make_indirect(stamp_ap)),
+            )
+        )
+        pdf.pages[0].obj.Annots = pikepdf.Array([widget, stamp])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([widget]))
+        pdf.save(path)
+    return path
+
+
+def test_security_flatten_submode_end_to_end_skipped_encrypted_and_retranslate(
+    qapp: QApplication, fixtures_dir: Path, tmp_path: Path
+) -> None:
+    original_lang = strings.get_language()
+    try:
+        settings = QSettings(str(tmp_path / "sec_flat.ini"), QSettings.Format.IniFormat)
+        save_language_mode(LanguageMode.TR, settings)
+        window = MainWindow(settings=settings)
+        window.show()
+        window.set_current_tool_index(5)
+        tab = window.security_tab
+
+        # Switch to 4th sub-mode (Flatten / Düzleştir)
+        tab.radio_flatten.setChecked(True)
+        assert tab.mode_stack.currentIndex() == 3
+        assert not tab.flatten_button.isEnabled()
+
+        form_pdf = _make_form_and_stamp_pdf(tmp_path / "doc.pdf")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        tab.load_pdf(form_pdf)
+        tab.set_output_directory(out_dir)
+        assert tab.desired_output_path() == out_dir / "doc_flattened.pdf"
+        assert tab.flatten_button.isEnabled()
+
+        # Unchecking both checkboxes disables the flatten button
+        tab.flatten_forms_checkbox.setChecked(False)
+        tab.flatten_annotations_checkbox.setChecked(False)
+        assert not tab.flatten_button.isEnabled()
+        tab.flatten_forms_checkbox.setChecked(True)
+        tab.flatten_annotations_checkbox.setChecked(True)
+        assert tab.flatten_button.isEnabled()
+
+        # Live TR -> EN preserves mode & checkbox states
+        window.set_language_mode(LanguageMode.EN)
+        assert tab.radio_flatten.isChecked()
+        assert tab.flatten_button.text() == "Flatten PDF"
+        assert tab.flatten_forms_checkbox.isChecked()
+        assert tab.flatten_annotations_checkbox.isChecked()
+
+        # End-to-end FlattenPdfWorker run
+        tab.start_flatten()
+        _wait_for_thread(qapp, tab._thread)
+        flattened = out_dir / "doc_flattened.pdf"
+        assert flattened.is_file()
+        assert tab.result_group.isVisible()
+        assert "Forms: 1" in tab.result_headline_label.text()
+        assert "Annotations: 1" in tab.result_headline_label.text()
+
+        # Plain PDF without forms/annotations -> skipped message
+        tab.load_pdf(fixtures_dir / "text_3_pages.pdf")
+        tab.set_output_directory(out_dir)
+        tab.start_flatten()
+        _wait_for_thread(qapp, tab._thread)
+        assert tab.result_group.isVisible()
+        assert "no new file was created" in tab.result_headline_label.text().lower()
+
+        # Encrypted PDF -> password input visible & works
+        enc_src = tmp_path / "enc_form.pdf"
+        encrypt_pdf(form_pdf, user_password="flatpw", output=enc_src)
+        tab.load_pdf(enc_src)
+        tab.set_output_directory(out_dir)
+        tab.flatten_password_input.setText("flatpw")
+        tab.start_flatten()
+        _wait_for_thread(qapp, tab._thread)
+        assert (out_dir / "enc_form_flattened.pdf").is_file()
+        window.close()
+    finally:
+        strings.set_language(original_lang)
