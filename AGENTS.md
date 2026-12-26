@@ -1,23 +1,27 @@
 # AGENTS.md — PDF Toolkit
 
 ## Proje özeti
-Windows ve macOS'ta çalışan, 4 sekmeli masaüstü bir PDF düzenleme uygulaması.
-Mevcut özellikler (v0.2.0):
-- **Sıkıştır (Compress):** CTM tabanlı görsel sıkıştırma (3 ön ayar), hedef boyuta göre sıkıştırma (`compress_to_target_size`, en fazla 5 denemeli ikili arama, `72 DPI / Q45` kalite tabanı) ve çoklu dosya/klasör toplu sıkıştırma (`compress_batch`, dosya bazlı hata yalıtımı).
-- **Birleştir (Merge):** Birden çok PDF dosyasını sıralayıp tek belgede birleştirme.
+Windows ve macOS'ta çalışan, sol kenar çubuklu (`#sidebar` + `QStackedWidget`) 7 araçlı masaüstü bir PDF düzenleme uygulaması.
+Mevcut özellikler (v0.3.0):
+- **Sıkıştır (Compress):** CTM tabanlı görsel sıkıştırma (3 ön ayar), az renkli (`<= 256` renk) kayıpsız `/FlateDecode` görsellerde kayıpsız yeniden örnekleme (`BOX` + `zlib` level 9; asla kayıplı JPEG'e zorlanmaz), hedef boyuta göre sıkıştırma (`compress_to_target_size`, en fazla 5 denemeli ikili arama, `72 DPI / Q45` kalite tabanı) ve çoklu dosya/klasör toplu sıkıştırma (`compress_batch`, dosya bazlı hata yalıtımı).
+- **Birleştir (Merge):** Birden çok PDF dosyasını sıralayıp AcroForm/yer imi/katman koruyarak tek belgede birleştirme.
 - **Böl (Split):** Sayfa aralıklarına (`1-3, 5, 8-10`), her sayfaya veya her `N` sayfaya göre bölme (iptal/hata durumunda tam rollback).
 - **Sayfalar (Pages):** Arka planda `pypdfium2` sayfa küçük resimleriyle sayfa silme, yeniden sıralama ve `90°`/`180°`/`270°` döndürme.
+- **Dönüştür (Convert):** Görseller → PDF (`images_to_pdf`, EXIF yön düzeltme, `FIT_IMAGE`/`A4`/`LETTER`) ve PDF → Görseller (`pdf_to_images`, `PNG`/`JPEG`, 72–300 DPI, opsiyonel sayfa aralığı, iptal/hata durumunda tam rollback).
+- **Güvenlik (Security):** AES-256 şifre ekleme (`encrypt_pdf`, yazdırma/kopyalama/düzenleme izinleri), şifre kaldırma (`decrypt_pdf`), DocInfo/XMP metadata okuma (`read_pdf_metadata`) ve tek tıkla temizleme (`clean_pdf_metadata`).
+- **Filigran (Watermark):** Unicode Türkçe destekli metin filigranı (`add_text_watermark`), şeffaf görsel/logo filigranı (`add_image_watermark`) ve `/Rotate` uyumlu sayfa numarası ekleme (`add_page_numbers`).
+- **Tema ve Dil:** Sol kenar çubuğunda kalıcı (`QSettings`) **Açık / Koyu / Sistem tema** (`ThemeMode`) ve uygulama içi canlı **TR / EN / Sistem dil seçici** (`LanguageMode`, durum koruyan `retranslate_ui()`).
 
-Planlanan ek özellikler (v0.3+): şifre ekleme/kaldırma, filigran ve sayfa numarası, PDF ↔ görsel dönüştürme, uygulama içi dil/tema seçici, metadata temizleme, az renkli Flate görsellerde kayıpsız yeniden örnekleme.
+Planlanan ek özellikler (v0.4+): CLI desteği, OCR / aranabilir PDF, AcroForm düzleştirme, imzalı kurulum paketleri.
 Açık kaynak, MIT lisanslı, GitHub'da yayınlanır.
 
 ## Teknoloji yığını (değiştirme)
 - Python 3.11+
 - Arayüz: PySide6 (Qt)
-- PDF işleme: pikepdf (yapı, içerik akışı ayrıştırma, sıkıştırma, birleştirme, bölme, sayfa düzenleme, kaydetme)
-- Görsel sıkıştırma: Pillow
-- Sayfa önizleme ve görsel test render: pypdfium2 (çalışma zamanı bağımlılığı; üretimde yalnızca `ui/worker.py` içindeki `ThumbnailWorker` ve görsel test yardımcılarında kullanılır)
-- Test: pytest (`206` otomatik test)
+- PDF işleme: pikepdf (yapı, içerik akışı ayrıştırma, sıkıştırma, birleştirme, bölme, sayfa düzenleme, şifreleme, metadata, kaydetme)
+- Görsel işleme ve sıkıştırma: Pillow
+- PDF render ve önizleme: pypdfium2 (çalışma zamanı bağımlılığı; üretimde yalnızca `core/convert.py` içindeki `pdf_to_images` ve `ui/worker.py` içindeki `ThumbnailWorker` altında, paylaşımlı `core._pdfium.PDFIUM_LOCK` ile serileştirilerek kullanılır)
+- Test: pytest (`249` otomatik test)
 - Lint/format: ruff
 - Paketleme: PyInstaller (`>=6.0,<7.0`)
 - Bağımlılık yönetimi: pyproject.toml
@@ -31,16 +35,16 @@ Yeni bir bağımlılık eklemeden önce lisansını kontrol et ve bana sor.
 ```
 pdf-toolkit/
 ├── src/pdftoolkit/
-│   ├── core/        # Saf iş mantığı: _io.py, compress.py, batch.py, merge.py, split.py, pages.py, placement.py, info.py, paths.py, reader.py, errors.py
-│   ├── ui/          # Sadece PySide6 arayüz kodu: main_window.py, _shared.py, drop_area.py, compress_tab.py, merge_tab.py, split_tab.py, pages_tab.py, worker.py
+│   ├── core/        # Saf iş mantığı: _io.py, _pdfium.py, compress.py, batch.py, merge.py, split.py, pages.py, convert.py, security.py, watermark.py, placement.py, info.py, paths.py, reader.py, errors.py
+│   ├── ui/          # Sadece PySide6 arayüz kodu: main_window.py, theme.py, _shared.py, drop_area.py, compress_tab.py, merge_tab.py, split_tab.py, pages_tab.py, convert_tab.py, security_tab.py, watermark_tab.py, worker.py
 │   ├── strings.py   # Tüm kullanıcı metinleri (TR + EN)
 │   └── main.py      # Uygulama giriş noktası
 ├── scripts/         # Geliştirici ve paketleme araçları: build_exe.py, inspect_images.py, try_compress.py
 ├── tests/
 │   ├── fixtures/    # Test PDF'leri (küçük, telifsiz) + make_fixtures.py
 │   ├── helpers.py   # ROI + 16x16 blok bazlı görsel regresyon doğrulayıcıları
-│   └── test_*.py    # 206 birim, görsel regresyon, paketleme ve UI testi
-├── docs/screenshots/ # compress_tab.png, merge_tab.png, split_tab.png, pages_tab.png
+│   └── test_*.py    # 249 birim, görsel regresyon, paketleme ve UI testi
+├── docs/screenshots/ # compress_tab.png, merge_tab.png, split_tab.png, pages_tab.png, convert_tab.png, security_tab.png, watermark_tab.png
 ├── .github/workflows/  # ci.yml ve release.yml
 ├── AGENTS.md
 ├── pyproject.toml
@@ -49,28 +53,29 @@ pdf-toolkit/
 ```
 
 ## Mimari kurallar
-1. `core/` içinde ASLA `PySide6`, arayüz kodu veya `pypdfium2` import edilmez. Saf Python olmalı ve arayüzsüz test edilebilmeli.
-2. `ui/` iş mantığını yeniden yazmaz, sadece `core/` fonksiyonlarını çağırır. `pypdfium2` üretimde YALNIZCA `ui/worker.py` içindeki `ThumbnailWorker` altında, modül düzeyinde `threading.Lock` ile serileştirilerek ve ana iş parçacığına kopyalanmış `QImage` (`QPixmap` değil) sinyali göndererek kullanılır.
-3. Uzun işlemler (sıkıştırma, hedef boyut, toplu işlem, birleştirme, bölme, sayfa düzenleme, küçük resim üretimi) UI thread'inde ÇALIŞMAZ. `QThread`/worker (`CompressionWorker`, `TargetSizeWorker`, `BatchCompressionWorker`, `MergeWorker`, `SplitWorker`, `PageEditWorker`, `ThumbnailWorker`) kullan, ilerleme (`progress`) sinyali ve `threading.Event` tabanlı kooperatif iptal (`is_cancelled`) desteği sağla (`QThread.terminate()` kesinlikle kullanılmaz). Aktif işlem sürerken sekme geçişleri kilitlenir; arayüz asla donmamalı.
-4. Orijinal dosya ASLA değiştirilmez veya ezilmez. Çıktı her zaman yeni dosyadır (`_compressed.pdf`, `_merged.pdf`, `_pages_...pdf`, `_edited.pdf`). Aynı isim varsa numaralı varyant (`ad_compressed (1).pdf`) üretilir; `core/_io.py` ve `core/paths.py` üzerinden atomik `.tmp` yazımı (`PermissionError` için 5 denemeli retry), symlink/hardlink (`os.path.samefile`) ve Windows ayrılmış aygıt adları (`CON`, `NUL` vb.) güvenli şekilde ele alınır. Çoklu çıktı üreten `split_pdf` iptal veya hata durumunda yeni oluşturduğu tüm parçaları geri alır (rollback).
+1. `core/` içinde ASLA `PySide6` veya arayüz kodu import edilmez. `pypdfium2` üretimde YALNIZCA `core/convert.py` (`pdf_to_images`) ve `ui/worker.py` (`ThumbnailWorker`) içinde, paylaşımlı `core._pdfium.PDFIUM_LOCK` kilidi altında ve yerel kaynaklar `finally` bloklarında kapatılarak kullanılır.
+2. `ui/` iş mantığını yeniden yazmaz, sadece `core/` fonksiyonlarını çağırır. `ThumbnailWorker` ana iş parçacığına her zaman kopyalanmış `QImage` (`QPixmap` değil) sinyali gönderir.
+3. Uzun işlemler (sıkıştırma, hedef boyut, toplu işlem, birleştirme, bölme, sayfa düzenleme, küçük resim üretimi, dönüştürme, şifreleme/çözme, metadata temizleme, filigran ve sayfa numarası) UI thread'inde ÇALIŞMAZ. `QThread`/worker (`CompressionWorker`, `TargetSizeWorker`, `BatchCompressionWorker`, `MergeWorker`, `SplitWorker`, `PageEditWorker`, `ThumbnailWorker`, `ImagesToPdfWorker`, `PdfToImagesWorker`, `EncryptPdfWorker`, `DecryptPdfWorker`, `CleanMetadataWorker`, `TextWatermarkWorker`, `ImageWatermarkWorker`, `PageNumberWorker`) kullan, ilerleme (`progress`) sinyali ve `threading.Event` tabanlı kooperatif iptal (`is_cancelled`) desteği sağla (`QThread.terminate()` kesinlikle kullanılmaz). Aktif işlem sürerken kenar çubuğu geçişleri ve dil seçici kilitlenir; arayüz asla donmamalı.
+4. Orijinal dosya ASLA değiştirilmez veya ezilmez. Çıktı her zaman yeni dosyadır (`_compressed.pdf`, `_merged.pdf`, `_pages_...pdf`, `_edited.pdf`, `_images.pdf`, `_page_01.png`, `_protected.pdf`, `_unlocked.pdf`, `_cleaned.pdf`, `_watermarked.pdf`, `_numbered.pdf`). Aynı isim varsa numaralı varyant (`ad_compressed (1).pdf`) üretilir; `core/_io.py` ve `core/paths.py` üzerinden atomik `.tmp` yazımı (`PermissionError` için 5 denemeli retry), symlink/hardlink (`os.path.samefile`) ve Windows ayrılmış aygıt adları (`CON`, `NUL` vb.) güvenli şekilde ele alınır. Çoklu çıktı üreten `split_pdf` ve `pdf_to_images` iptal veya hata durumunda yeni oluşturduğu tüm parçaları geri alır (rollback).
 5. Tüm dosya yolları `pathlib.Path` ile yönetilir. Windows ve macOS yol farklarını `os.path` ile elle birleştirme.
 6. Core fonksiyonları net imzalı, tip belirtmeli (type hints) ve docstring'li olsun.
-7. Hatalar (şifreli PDF, bozuk PDF, geçersiz sayfa aralığı/düzenlemesi/hedef boyut, yetersiz dosya, izin yok, disk dolu) yakalanmalı ve kullanıcıya anlaşılır Türkçe/İngilizce mesajla gösterilmeli. Uygulama çökmemeli.
+7. Hatalar (şifreli PDF, yanlış parola, bozuk PDF, geçersiz görsel/sayfa aralığı/düzenleme/hedef boyut/filigran, yetersiz dosya, izin yok, disk dolu) yakalanmalı ve kullanıcıya anlaşılır Türkçe/İngilizce mesajla gösterilmeli. Parolalar hiçbir log veya hata metnine yazılmamalı; uygulama çökmemeli.
 
 ## Sıkıştırma ve PDF işleme kuralları
 - **Ön ayarlar:** `LOW` (`200 DPI`, JPEG `Q85`), `MEDIUM` (`150 DPI`, JPEG `Q75`), `HIGH` (`100 DPI`, JPEG `Q60`).
+- **Az renkli kayıpsız yeniden örnekleme (`core/compress.py`):** Kaynak akış kayıpsızsa (`/FlateDecode` veya filtresiz vb.; `/DCTDecode`/`/JPXDecode` hariç) ve görsel `<= 256` benzersiz renge sahipse (`getcolors(maxcolors=256)`), JPEG yerine **kayıpsız `/FlateDecode`** (`BOX` yeniden örnekleme + `zlib.compress(..., level=9)`) kullanılır. Boyut küçülmezse orijinal stream korunur (`not_smaller`); asla kayıplı JPEG'e zorlanmaz.
 - **Hedef boyut ve toplu işlem (`core/compress.py`, `core/batch.py`):** `compress_to_target_size` yüksek kaliteden `72 DPI / Q45` kalite tabanına kadar tanımlı 8 basamak üzerinde en fazla 5 denemeli ikili arama yapar; kaynak zaten `<= target_bytes` ise dosya yazmadan `already_under_target=True` döner. `compress_batch` bozuk/şifreli tekil dosyaları yalıtarak kuyruğun geri kalanını işlemeye devam eder.
 - **CTM tabanlı gerçek yerleşim ve DPI hesabı (`core/placement.py`):** Sayfa ve iç içe/tekrar kullanılan Form XObject içerik akışlarındaki dönüşüm matrisleri (`q`/`Q`, `cm`, Form `/Matrix`, `/UserUnit`, kısmi `/Resources` mirası ve derin `q`/`Q` yığın taşması koruması) ayrıştırılır. Her benzersiz görsel için tüm yerleşimler ve her iki eksendeki **en düşük** DPI `ref_dpi` olarak alınır; hiçbir yerleşim hedef DPI'ın altına düşürülmez.
-- **Küçültme eşiği ve boyut garantisi:** Yalnızca `target_dpi / ref_dpi <= 0.9` olduğunda küçültülür (`> 0.9` ise `dpi_below_target` ile dokunulmaz). Küçük görseller büyütülmez. Görsel bazında yeniden kodlama boyutu küçültmezse (`not_smaller`) orijinal stream korunur; toplam çıktı orijinalden küçük değilse kopya dosya yazılmaz ve `already_optimized=True` ("bu dosya zaten optimize") döner.
-- **Renk uzayları ve şeffaflık (`/SMask`):** `DeviceRGB`, `DeviceGray` ve `ICCBased` (`N=1` veya `N=3`, orijinal `/ColorSpace` korunup JPEG içi mükerrer ICC profili temizlenerek) desteklenir. Standart 8-bit `DeviceGray` `/SMask` içeren görseller kenar halolarını önlemek için **premultiplied alpha (`RGBa` / `La`) LANCZOS** ile küçültülür. `/Matte`, paylaşılan `/SMask` (`smask_shared`), `/SMaskInData`, `/Mask`, `/ImageMask`, özel `/Decode` dizisi, 1-bit/16-bit, `CMYK`, `Indexed`, `JBIG2`, `CCITT`, `JPX` bozulmayı önlemek için atlanır ve `skip_reasons` altında raporlanır.
+- **Küçültme eşiği ve boyut garantisi:** Yalnızca `target_dpi / ref_dpi <= 0.9` olduğunda küçültülür (`> 0.9` ise fotoğraflarda `dpi_below_target` ile dokunulmaz; az renkli kayıpsız akışlarda ise boyut büyütmeden yalnızca daha küçükse kayıpsız yeniden sıkıştırılır). Küçük görseller büyütülmez. Görsel bazında yeniden kodlama boyutu küçültmezse (`not_smaller`) orijinal stream korunur; toplam çıktı orijinalden küçük değilse kopya dosya yazılmaz ve `already_optimized=True` ("bu dosya zaten optimize") döner.
+- **Renk uzayları ve şeffaflık (`/SMask`):** `DeviceRGB`, `DeviceGray` ve `ICCBased` (`N=1` veya `N=3`, orijinal `/ColorSpace` korunup JPEG içi mükerrer ICC profili temizlenerek) desteklenir. Standart 8-bit `DeviceGray` `/SMask` içeren görseller kenar halolarını önlemek için **premultiplied alpha (`RGBa` / `La`)** ile küçültülür. `/Matte`, paylaşılan `/SMask` (`smask_shared`), `/SMaskInData`, `/Mask`, `/ImageMask`, özel `/Decode` dizisi, 1-bit/16-bit, `CMYK`, `Indexed`, `JBIG2`, `CCITT`, `JPX` bozulmayı önlemek için atlanır ve `skip_reasons` altında raporlanır.
 - **Sayfa-dışı kullanım ve kaynak güvenliği:** Annotation görünüm akışları (`/Annots /AP`), tiling pattern'lar, Type 3 font glifleri ve soft-mask gruplarında kullanılan görseller (sayfada ayrıca çizilmiş olsalar bile) `non_page_usage` ile atlanır. Type 3 fontların sayfa kaynaklarından miras aldığı görselleri silmemek için `remove_unreferenced_resources()` çalıştırılmaz.
-- **Bellek/DoS ve belge bütünlüğü:** Flate akışlarının açılmış boyutu parça parça sınırlandırılır; decode sonrasında gerçek piksel boyutları ve `MAX_IMAGE_PIXELS` doğrulanır. Tüm çekirdek işlemlerde (`compress`, `merge`, `split`, `pages`) dijital imzalı (`/Sig`), sahip parolalı (boş kullanıcı parolalı) ve PDF/A belgeler tespit edilip sonuçta/arayüzde uyarı olarak gösterilir; PDF/A-1 belgelerde nesne akışı üretilmez (`ObjectStreamMode.preserve`).
+- **Bellek/DoS ve belge bütünlüğü:** Flate akışlarının açılmış boyutu parça parça sınırlandırılır; decode sonrasında gerçek piksel boyutları ve `MAX_IMAGE_PIXELS` doğrulanır. Çekirdek işlemlerde dijital imzalı (`/Sig`), sahip parolalı (boş kullanıcı parolalı) ve PDF/A belgeler tespit edilip sonuçta/arayüzde uyarı olarak gösterilir; PDF/A-1 belgelerde nesne akışı üretilmez (`ObjectStreamMode.preserve`).
 
 ## Test kuralları
-- Her core, paketleme ve UI özelliği için pytest testi yaz (güncel toplam: `206` test).
+- Her core, paketleme ve UI özelliği için pytest testi yaz (güncel toplam: `249` test).
 - `tests/fixtures/` altına küçük, telifsiz örnek PDF'ler koy: görselli (Flate ve DCTDecode/JPEG + metin/vektör), SMask/ICCBased şeffaflıklı, sadece metinli, çok sayfalı, döndürülmüş CTM'li, şeritli, şifreli ve bozuk PDF.
 - Görsel regresyon testlerinde tam sayfa ortalaması yerine `tests/helpers.py` içindeki birleşim-ROI MAD ve `16x16` blok bazlı maksimum fark doğrulayıcısını (`assert_renders_match`) kullan.
-- Bir özelliği "bitti" demeden önce `ruff format --check .`, `ruff check .` ve `pytest` çalıştır, sonuçları göster.
+- Bir özelliği "bitti" demeden önce `ruff format --check .`, `ruff check .` ve `pytest -q --tb=short` çalıştır, sonuçları göster.
 
 ## Kod stili
 - ruff ile formatla ve kontrol et.
@@ -87,7 +92,7 @@ pdf-toolkit/
 ## Komutlar
 - Kurulum: `pip install -e ".[dev]"`
 - Çalıştır: `python -m pdftoolkit.main`
-- Test: `pytest`
+- Test: `pytest -q --tb=short`
 - Lint / Format: `ruff check .` ve `ruff format --check .` (veya `ruff format .`)
 - Tanılama / Benchmark: `python scripts/inspect_images.py <dosya.pdf>` ve `python scripts/try_compress.py --verify <dosya.pdf>`
 - Paketleme: `python scripts/build_exe.py [--onedir] [--no-copy-root]`
