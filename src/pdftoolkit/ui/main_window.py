@@ -1,5 +1,6 @@
 """Main application window with left navigation sidebar, stacked tools, and theme switcher."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread
@@ -24,7 +25,13 @@ from PySide6.QtWidgets import (
 )
 
 from pdftoolkit import strings
-from pdftoolkit.core import CompressionPreset, CompressionResult, PdfInfo
+from pdftoolkit.core import (
+    CompressionPreset,
+    CompressionResult,
+    EncryptedPdfError,
+    PdfInfo,
+    get_pdf_info,
+)
 from pdftoolkit.ui._shared import format_file_size
 from pdftoolkit.ui.compress_tab import CompressTab
 from pdftoolkit.ui.convert_tab import ConvertTab
@@ -597,6 +604,43 @@ class MainWindow(QMainWindow):
     def load_pdf(self, path: Path) -> None:
         """Load ``path`` into the Compress tab."""
         self._compress_tab.load_pdf(path)
+
+    def open_startup_files(self, paths: Sequence[Path]) -> bool:
+        """Route OS "Open With" / startup PDF paths to the appropriate tool panel.
+
+        Ignores missing paths, directories, and non-PDF files. Returns ``False``
+        without disrupting state if a worker is currently running or no valid PDF
+        is provided.
+        """
+        if self.is_running():
+            return False
+
+        valid_pdfs: list[Path] = []
+        for raw_path in paths:
+            candidate = Path(raw_path)
+            if candidate.is_file() and candidate.suffix.lower() == ".pdf":
+                valid_pdfs.append(candidate)
+
+        if not valid_pdfs:
+            return False
+
+        if len(valid_pdfs) == 1:
+            target = valid_pdfs[0]
+            try:
+                get_pdf_info(target)
+            except EncryptedPdfError:
+                self.set_current_tool_index(5)
+                self._security_tab.load_pdf(target)
+                return True
+            except Exception:
+                pass
+            self.set_current_tool_index(0)
+            self._compress_tab.load_pdf(target)
+            return True
+
+        self.set_current_tool_index(0)
+        self._compress_tab.add_pdfs(valid_pdfs)
+        return True
 
     def start_compression(self) -> None:
         """Start compression on the Compress tab."""

@@ -13,10 +13,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENTRY_POINT = REPO_ROOT / "src" / "pdftoolkit" / "main.py"
+CLI_ENTRY_POINT = REPO_ROOT / "src" / "pdftoolkit" / "cli.py"
 SRC_DIR = REPO_ROOT / "src"
 DIST_DIR = REPO_ROOT / "dist"
 BUILD_DIR = REPO_ROOT / "build"
 EXE_NAME = "PDF-Toolkit"
+CLI_EXE_NAME = "PDF-Toolkit-CLI"
 OSX_BUNDLE_IDENTIFIER = "org.pdftoolkit.app"
 
 PYPDFIUM_PYINSTALLER_FLAGS = (
@@ -44,8 +46,20 @@ EXCLUDED_MODULES = (
     "PySide6.QtTest",
 )
 
+CLI_EXCLUDED_MODULES = (
+    "tkinter",
+    "pytest",
+    "PySide6",
+    "PySide6.QtCore",
+    "PySide6.QtGui",
+    "PySide6.QtWidgets",
+    "shiboken6",
+)
 
-def _resolve_onefile(platform: str, onefile: bool | None) -> bool:
+
+def _resolve_onefile(platform: str, onefile: bool | None, *, target: str = "gui") -> bool:
+    if target == "cli":
+        return True if onefile is None else onefile
     if platform == "darwin":
         if onefile is True:
             raise ValueError(
@@ -59,33 +73,44 @@ def build_pyinstaller_args(
     platform: str = sys.platform,
     *,
     onefile: bool | None = None,
-    name: str = EXE_NAME,
-    entry_point: Path = ENTRY_POINT,
+    target: str = "gui",
+    name: str | None = None,
+    entry_point: Path | None = None,
     src_dir: Path = SRC_DIR,
     dist_dir: Path = DIST_DIR,
     build_dir: Path = BUILD_DIR,
 ) -> list[str]:
     """Return platform-appropriate PyInstaller CLI flags (without Python prefix)."""
-    use_onefile = _resolve_onefile(platform, onefile)
+    if target not in ("gui", "cli"):
+        raise ValueError(f"Unsupported build target: {target!r}")
+
+    use_onefile = _resolve_onefile(platform, onefile, target=target)
     mode_flag = "--onefile" if use_onefile else "--onedir"
+    is_cli = target == "cli"
+    ui_flag = "--console" if is_cli else "--windowed"
+    resolved_name = name if name is not None else (CLI_EXE_NAME if is_cli else EXE_NAME)
+    resolved_entry = (
+        entry_point if entry_point is not None else (CLI_ENTRY_POINT if is_cli else ENTRY_POINT)
+    )
+    excluded = CLI_EXCLUDED_MODULES if is_cli else EXCLUDED_MODULES
 
     args = [
         "--noconfirm",
         "--clean",
         mode_flag,
-        "--windowed",
-        f"--name={name}",
+        ui_flag,
+        f"--name={resolved_name}",
         f"--paths={src_dir}",
         f"--distpath={dist_dir}",
         f"--workpath={build_dir}",
         f"--specpath={build_dir}",
     ]
-    if platform == "darwin":
+    if not is_cli and platform == "darwin":
         args.append(f"--osx-bundle-identifier={OSX_BUNDLE_IDENTIFIER}")
     args.extend(PYPDFIUM_PYINSTALLER_FLAGS)
-    for mod in EXCLUDED_MODULES:
+    for mod in excluded:
         args.append(f"--exclude-module={mod}")
-    args.append(str(entry_point))
+    args.append(str(resolved_entry))
     return args
 
 
@@ -93,16 +118,18 @@ def expected_artifact_path(
     platform: str = sys.platform,
     *,
     onefile: bool | None = None,
-    name: str = EXE_NAME,
+    target: str = "gui",
+    name: str | None = None,
     dist_dir: Path = DIST_DIR,
 ) -> Path:
     """Return the output file or bundle path produced by PyInstaller in ``dist_dir``."""
-    use_onefile = _resolve_onefile(platform, onefile)
-    if platform == "darwin":
-        return dist_dir / f"{name}.app"
+    use_onefile = _resolve_onefile(platform, onefile, target=target)
+    resolved_name = name if name is not None else (CLI_EXE_NAME if target == "cli" else EXE_NAME)
+    if target == "gui" and platform == "darwin":
+        return dist_dir / f"{resolved_name}.app"
     if platform == "win32" and use_onefile:
-        return dist_dir / f"{name}.exe"
-    return dist_dir / name
+        return dist_dir / f"{resolved_name}.exe"
+    return dist_dir / resolved_name
 
 
 def expected_pdfium_library_name(platform: str = sys.platform) -> str:
@@ -205,21 +232,32 @@ def build_exe(
     *,
     platform: str = sys.platform,
     onefile: bool | None = None,
+    target: str = "gui",
     copy_to_root: bool = True,
 ) -> Path:
     """Run PyInstaller for ``platform``, verify bundled PDFium, and return final artifact path."""
-    pyinstaller_args = build_pyinstaller_args(platform, onefile=onefile)
+    pyinstaller_args = build_pyinstaller_args(platform, onefile=onefile, target=target)
     cmd = [sys.executable, "-m", "PyInstaller", *pyinstaller_args]
 
     print("Running PyInstaller:", " ".join(cmd))
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
-    artifact = expected_artifact_path(platform, onefile=onefile)
+    artifact = expected_artifact_path(platform, onefile=onefile, target=target)
     if not artifact.exists():
         raise FileNotFoundError(f"Expected PyInstaller output was not created: {artifact}")
 
     bundled_pdfium = verify_bundled_pdfium(artifact, platform=platform)
     print(f"Verified bundled PDFium native library: {bundled_pdfium}")
+
+    if target == "cli" and artifact.is_file():
+        smoke = subprocess.run(
+            [str(artifact), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        print(f"CLI smoke test passed: {smoke.stdout.strip()}")
 
     if platform == "win32" and artifact.is_file() and copy_to_root:
         target_exe = REPO_ROOT / artifact.name
@@ -233,18 +271,24 @@ def build_exe(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Build PDF Toolkit desktop executable / app bundle."
+        description="Build PDF Toolkit desktop executable / app bundle or CLI binary."
+    )
+    parser.add_argument(
+        "--target",
+        choices=("gui", "cli"),
+        default="gui",
+        help="Build target: 'gui' (default) or lightweight PySide6-free 'cli'.",
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--onefile",
         action="store_true",
-        help="Build a single-file executable (Windows default; unsupported on macOS).",
+        help="Build a single-file executable (Windows/CLI default; unsupported for macOS GUI).",
     )
     mode_group.add_argument(
         "--onedir",
         action="store_true",
-        help="Build a directory / .app bundle (macOS default).",
+        help="Build a directory / .app bundle (macOS GUI default).",
     )
     parser.add_argument(
         "--no-copy-root",
@@ -263,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         onefile = False
 
     try:
-        build_exe(onefile=onefile, copy_to_root=not args.no_copy_root)
+        build_exe(onefile=onefile, target=args.target, copy_to_root=not args.no_copy_root)
     except (
         FileNotFoundError,
         RuntimeError,

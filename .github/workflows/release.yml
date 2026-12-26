@@ -47,6 +47,9 @@ jobs:
       - name: Build application
         run: python scripts/build_exe.py --no-copy-root
 
+      - name: Build CLI
+        run: python scripts/build_exe.py --target cli --no-copy-root
+
       - name: Verify and stage Windows executable
         if: runner.os == 'Windows'
         shell: pwsh
@@ -59,6 +62,15 @@ jobs:
             throw "Empty Windows executable: $exe"
           }
           Copy-Item $exe "dist/PDF-Toolkit-windows-${{ runner.arch }}.exe"
+
+          $cliExe = "dist/PDF-Toolkit-CLI.exe"
+          if (-not (Test-Path $cliExe)) {
+            throw "Missing Windows CLI executable: $cliExe"
+          }
+          if ((Get-Item $cliExe).Length -le 0) {
+            throw "Empty Windows CLI executable: $cliExe"
+          }
+          Copy-Item $cliExe "dist/PDF-Toolkit-CLI-Windows.exe"
 
       - name: Verify and archive macOS app bundle
         if: runner.os == 'macOS'
@@ -73,6 +85,15 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent dist/PDF-Toolkit.app "$ZIP"
           test -s "$ZIP"
 
+          CLI_BIN="dist/PDF-Toolkit-CLI"
+          if [ ! -x "$CLI_BIN" ]; then
+            echo "Missing or non-executable macOS CLI binary: $CLI_BIN" >&2
+            exit 1
+          fi
+          CLI_ZIP="dist/PDF-Toolkit-CLI-macOS.zip"
+          ditto -c -k --keepParent "$CLI_BIN" "$CLI_ZIP"
+          test -s "$CLI_ZIP"
+
       - name: Upload Windows artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
@@ -81,12 +102,28 @@ jobs:
           path: dist/PDF-Toolkit-windows-${{ runner.arch }}.exe
           if-no-files-found: error
 
+      - name: Upload Windows CLI artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PDF-Toolkit-CLI-Windows
+          path: dist/PDF-Toolkit-CLI-Windows.exe
+          if-no-files-found: error
+
       - name: Upload macOS artifact
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
           name: PDF-Toolkit-macos-${{ runner.arch }}
           path: dist/PDF-Toolkit-macos-${{ runner.arch }}.zip
+          if-no-files-found: error
+
+      - name: Upload macOS CLI artifact
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PDF-Toolkit-CLI-macOS
+          path: dist/PDF-Toolkit-CLI-macOS.zip
           if-no-files-found: error
 
   publish:

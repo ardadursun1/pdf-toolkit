@@ -127,3 +127,48 @@ def test_build_exe_main_returns_nonzero_exit_code_when_pdfium_verification_fails
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "pdfium.dll" in captured.err
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_pyinstaller_cli_target_excludes_pyside6_and_uses_console_onefile(
+    platform: str, tmp_path: Path
+) -> None:
+    from scripts.build_exe import (
+        CLI_ENTRY_POINT,
+        CLI_EXE_NAME,
+        _parse_args,
+        expected_artifact_path,
+    )
+
+    ns = _parse_args(["--target", "cli"])
+    assert ns.target == "cli"
+
+    args = build_pyinstaller_args(platform, target="cli", dist_dir=tmp_path)
+    assert "--onefile" in args
+    assert "--console" in args
+    assert "--windowed" not in args
+    assert "--exclude-module=PySide6" in args
+    assert "--hidden-import=pypdfium2" in args
+    assert "--collect-all=pypdfium2_raw" in args
+    assert f"--name={CLI_EXE_NAME}" in args
+    assert str(CLI_ENTRY_POINT) in args
+    assert not any(a.startswith("--osx-bundle-identifier=") for a in args)
+
+    expected = tmp_path / f"{CLI_EXE_NAME}.exe" if platform == "win32" else tmp_path / CLI_EXE_NAME
+    assert expected_artifact_path(platform, target="cli", dist_dir=tmp_path) == expected
+
+    # Default GUI target stays intact
+    gui_args = build_pyinstaller_args(platform, dist_dir=tmp_path)
+    assert "--windowed" in gui_args
+    assert "--console" not in gui_args
+    assert "--exclude-module=PySide6" not in gui_args
+
+
+def test_release_workflow_includes_cli_artifacts() -> None:
+    release_text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    for token in (
+        "python scripts/build_exe.py --target cli --no-copy-root",
+        "PDF-Toolkit-CLI-Windows.exe",
+        "PDF-Toolkit-CLI-macOS.zip",
+    ):
+        assert token in release_text
