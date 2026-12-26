@@ -1017,7 +1017,6 @@ class CompressTab(QWidget):
         worker.finished.connect(thread.quit)
         worker.cancelled.connect(thread.quit)
         worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._on_thread_finished)
 
         self._thread = thread
@@ -1079,8 +1078,13 @@ class CompressTab(QWidget):
             self._show_unexpected_error(exc)
 
     def _on_thread_finished(self) -> None:
-        if self._thread is not None:
-            self._thread.deleteLater()
+        thread = self._thread
+        worker = self._worker
+        if thread is not None:
+            thread.wait()
+            thread.deleteLater()
+        if worker is not None:
+            worker.deleteLater()
         self._thread = None
         self._worker = None
         self._set_running_state(False)

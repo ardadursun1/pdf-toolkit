@@ -2065,15 +2065,19 @@ def test_window_locks_tabs_and_cancels_cooperatively_on_close_for_target_and_bat
 
         win_target.close()
         loop_a = QEventLoop()
-        if win_target.compress_tab._thread is not None:
-            win_target.compress_tab._thread.finished.connect(loop_a.quit)
+        thread_a = win_target.compress_tab._thread
+        if thread_a is not None:
+            thread_a.finished.connect(loop_a.quit)
             QTimer.singleShot(15_000, loop_a.quit)
             loop_a.exec()
+            assert thread_a.wait(15_000)
         qapp.processEvents()
 
         mock_terminate_a.assert_not_called()
         assert not win_target.is_running()
         assert not list(target_out_dir.glob(".*.tmp"))
+        win_target.deleteLater()
+        qapp.processEvents()
 
     # B) Close while BatchCompressionWorker is active
     batch_out_dir = tmp_path / "batch_cancel_dir"
@@ -2100,15 +2104,19 @@ def test_window_locks_tabs_and_cancels_cooperatively_on_close_for_target_and_bat
 
         win_batch.close()
         loop_b = QEventLoop()
-        if win_batch.compress_tab._thread is not None:
-            win_batch.compress_tab._thread.finished.connect(loop_b.quit)
+        thread_b = win_batch.compress_tab._thread
+        if thread_b is not None:
+            thread_b.finished.connect(loop_b.quit)
             QTimer.singleShot(15_000, loop_b.quit)
             loop_b.exec()
+            assert thread_b.wait(15_000)
         qapp.processEvents()
 
         mock_terminate_b.assert_not_called()
         assert not win_batch.is_running()
         assert not list(batch_out_dir.glob(".*.tmp"))
+        win_batch.deleteLater()
+        qapp.processEvents()
 
 
 def test_sidebar_theme_selector_updates_palette_and_persists_in_isolated_qsettings(

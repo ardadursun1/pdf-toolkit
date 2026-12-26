@@ -587,7 +587,6 @@ class PagesTab(QWidget):
         worker.finished.connect(thread.quit)
         worker.cancelled.connect(thread.quit)
         worker.preview_unavailable.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._on_thumb_thread_finished)
 
         self._thumb_thread = thread
@@ -669,8 +668,11 @@ class PagesTab(QWidget):
     def _on_thumb_thread_finished(self) -> None:
         thread = self.sender()
         if isinstance(thread, QThread):
+            thread.wait()
             thread.deleteLater()
         if thread is self._thumb_thread:
+            if self._thumb_worker is not None:
+                self._thumb_worker.deleteLater()
             self._thumb_thread = None
             self._thumb_worker = None
 
@@ -1037,7 +1039,6 @@ class PagesTab(QWidget):
         worker.finished.connect(thread.quit)
         worker.cancelled.connect(thread.quit)
         worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._on_thread_finished)
 
         self._thread = thread
@@ -1083,8 +1084,13 @@ class PagesTab(QWidget):
             self._show_unexpected_error(exc)
 
     def _on_thread_finished(self) -> None:
-        if self._thread is not None:
-            self._thread.deleteLater()
+        thread = self._thread
+        worker = self._worker
+        if thread is not None:
+            thread.wait()
+            thread.deleteLater()
+        if worker is not None:
+            worker.deleteLater()
         self._thread = None
         self._worker = None
         self._set_running_state(False)
